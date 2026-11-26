@@ -11,7 +11,11 @@ from ml.src.database.connection import run_query
 
 def get_state_performance_summary(
     crop_category: Optional[str] = None,
-    exclude_coconut: bool = True
+    exclude_coconut: bool = True,
+    crop_name: Optional[str] = None,
+    season: Optional[str] = None,
+    year_range: Optional[Tuple[int, int]] = None,
+    state_name: Optional[str] = None
 ) -> pd.DataFrame:
     """
     Computes macro agricultural performance for all 33 states/UTs:
@@ -20,12 +24,36 @@ def get_state_performance_summary(
     - Aggregate yield (Sum(Prod)/Sum(Area) in Tonnes/Ha)
     - Crop diversity (Number of distinct crops cultivated)
     - Total observations
+
+    Optional crop-category, crop, season, year-range, and single-state filters
+    are used by the Stage 5 API. Defaults preserve the Stage 4 behaviour.
     """
-    cat_clause = "AND c.crop_category = :category" if crop_category else ""
-    unit_clause = "AND a.yield_unit = 'Tonnes/Hectare'" if exclude_coconut else ""
+    clauses = []
+    params = {}
+    if crop_category:
+        clauses.append("AND c.crop_category = :category")
+        params["category"] = crop_category
+    if exclude_coconut:
+        clauses.append("AND a.yield_unit = 'Tonnes/Hectare'")
+    if crop_name:
+        clauses.append("AND c.crop_name = :crop_name")
+        params["crop_name"] = crop_name
+    if season:
+        clauses.append("AND a.season = :season")
+        params["season"] = season
+    if year_range:
+        clauses.append("AND a.year >= :min_year AND a.year <= :max_year")
+        params["min_year"] = year_range[0]
+        params["max_year"] = year_range[1]
+    if state_name:
+        clauses.append("AND s.state_name = :state_name")
+        params["state_name"] = state_name
+
+    filter_clause = " ".join(clauses)
 
     sql = f"""
         SELECT 
+            s.id as state_id,
             s.state_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
             ROUND(SUM(a.area)::numeric, 2) as total_area,
@@ -36,13 +64,10 @@ def get_state_performance_summary(
         FROM agricultural_records a
         JOIN states s ON a.state_id = s.id
         JOIN crops c ON a.crop_id = c.id
-        WHERE 1=1 {cat_clause} {unit_clause}
-        GROUP BY s.state_name
+        WHERE 1=1 {filter_clause}
+        GROUP BY s.id, s.state_name
         ORDER BY total_production DESC;
     """
-    params = {}
-    if crop_category:
-        params["category"] = crop_category
     return run_query(sql, params)
 
 def compare_states(
@@ -151,14 +176,19 @@ def compare_districts(
     """
     return run_query(sql, params)
 
-def calculate_state_crop_diversity() -> pd.DataFrame:
+def calculate_state_crop_diversity(state_name: Optional[str] = None) -> pd.DataFrame:
     """
     Calculates agricultural crop diversity across Indian states:
     - Richness: Number of distinct crops grown
     - Relative Evenness: Shannon Diversity Index H' = -sum(p_i * ln(p_i))
       where p_i is the proportion of cultivated area allocated to crop i.
+
+    ``state_name`` optionally restricts the calculation to one state (used by the
+    state-detail API endpoint). Area is measured in hectares for both field and
+    tree crops, so the area-share evenness metric remains unit-consistent.
     """
-    sql = """
+    state_clause = "AND s.state_name = :state_name" if state_name else ""
+    sql = f"""
         SELECT 
             s.state_name,
             c.crop_name,
@@ -166,10 +196,16 @@ def calculate_state_crop_diversity() -> pd.DataFrame:
         FROM agricultural_records a
         JOIN states s ON a.state_id = s.id
         JOIN crops c ON a.crop_id = c.id
-        WHERE a.area > 0
+        WHERE a.area > 0 {state_clause}
         GROUP BY s.state_name, c.crop_name;
     """
-    df = run_query(sql)
+    df = run_query(sql, {"state_name": state_name} if state_name else {})
+
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "state_name", "crop_richness", "shannon_diversity_index",
+            "effective_crops_count", "primary_crop", "total_cultivated_area",
+        ])
 
     # Compute Shannon index per state in pandas
     results = []
@@ -190,3 +226,82 @@ def calculate_state_crop_diversity() -> pd.DataFrame:
 
     div_df = pd.DataFrame(results).sort_values(by="shannon_diversity_index", ascending=False).reset_index(drop=True)
     return div_df
+
+
+def get_state_totals_by_unit(state_name: str) -> pd.DataFrame:
+    """
+    Returns per-unit totals for one state, keeping field crops (Tonnes/Hectare)
+    and coconut (Nuts/Hectare) strictly separate in the response.
+    """
+    sql = """
+        SELECT
+            a.yield_unit,
+            a.production_unit,
+            COUNT(*) as record_count,
+            MIN(a.year) as first_year,
+            MAX(a.year) as last_year,
+            COUNT(DISTINCT a.district_id) as district_count,
+            COUNT(DISTINCT a.crop_id) as crop_count,
+            ROUND(SUM(a.production)::numeric, 2) as total_production,
+            ROUND(SUM(a.area)::numeric, 2) as total_area,
+            ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield
+        FROM agricultural_records a
+        JOIN states s ON a.state_id = s.id
+        WHERE s.state_name = :state_name
+        GROUP BY a.yield_unit, a.production_unit
+        ORDER BY record_count DESC;
+    """
+    return run_query(sql, {"state_name": state_name})
+
+
+def get_state_crop_performance(state_name: str, limit: int = 10) -> pd.DataFrame:
+    """
+    Top crops for one state by cumulative production, using the same aggregate
+    yield definition (Sum(Production) / Sum(Area)) as the national rankings.
+    """
+    sql = """
+        SELECT
+            c.id as crop_id,
+            c.crop_name,
+            c.crop_category,
+            ROUND(SUM(a.production)::numeric, 2) as total_production,
+            ROUND(SUM(a.area)::numeric, 2) as total_area,
+            ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
+            a.yield_unit,
+            COUNT(*) as record_count
+        FROM agricultural_records a
+        JOIN states s ON a.state_id = s.id
+        JOIN crops c ON a.crop_id = c.id
+        WHERE s.state_name = :state_name
+          AND a.yield_unit = 'Tonnes/Hectare'
+        GROUP BY c.id, c.crop_name, c.crop_category, a.yield_unit
+        ORDER BY total_production DESC
+        LIMIT :limit;
+    """
+    return run_query(sql, {"state_name": state_name, "limit": limit})
+
+
+def get_state_district_performance(state_name: str, limit: int = 10) -> pd.DataFrame:
+    """
+    District-level leaderboard within a state. Districts are identified by their
+    composite ``(state_name, district_name)`` identity.
+    """
+    sql = """
+        SELECT
+            d.id as district_id,
+            d.district_name,
+            ROUND(SUM(a.production)::numeric, 2) as total_production,
+            ROUND(SUM(a.area)::numeric, 2) as total_area,
+            ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
+            COUNT(DISTINCT a.crop_id) as crop_count,
+            COUNT(*) as record_count
+        FROM agricultural_records a
+        JOIN states s ON a.state_id = s.id
+        JOIN districts d ON a.district_id = d.id
+        WHERE s.state_name = :state_name
+          AND a.yield_unit = 'Tonnes/Hectare'
+        GROUP BY d.id, d.district_name
+        ORDER BY total_production DESC
+        LIMIT :limit;
+    """
+    return run_query(sql, {"state_name": state_name, "limit": limit})

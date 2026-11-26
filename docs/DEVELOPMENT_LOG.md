@@ -444,3 +444,127 @@ Execute Stage 3 strictly per `AGENTS.md` and the Stage 3 Specification:
 ### 4. Final Verdict & Next Steps
 * Final Stage 4 audit verdict: **PASS** (documented in `docs/STAGE_4_VERIFICATION_REPORT.md`).
 * Await user review before proceeding to **Stage 5 — FastAPI Backend and Analytics APIs**.
+
+---
+
+## Stage 5 — FastAPI Backend and Analytics APIs (November 26, 2026)
+
+### 1. Scope & Objectives
+* Expose the Stage 4 agricultural, crop, regional, seasonal, and rainfall analytics through a
+  versioned FastAPI REST API ready for the Stage 6 frontend.
+* Preserve all Stage 4 analytical rules: aggregate yield = Sum(Production) / Sum(Area), strict
+  field-crop/coconut unit isolation, state-level-only rainfall, and correlation-not-causation
+  caveats.
+* Do not start Stage 6, ML training, or prediction APIs; do not alter the database schema or raw
+  datasets.
+
+### 2. Environment & Database Work
+* Added `docker-compose.yml` (PostgreSQL 17, database `krishiinsights_db`, user
+  `krishiinsights_user`, named volume, port 5432) as the Stage 5 development database so the
+  existing Neon setup is never modified during API development.
+* Restructured `.env.example` into **Option A — Local Docker PostgreSQL** and **Option B — Neon
+  Serverless PostgreSQL**. Root `.env` is git-ignored and points at the local container; Neon
+  remains fully supported by changing environment values only.
+* Applied the existing Alembic migration with `alembic upgrade head` and loaded data through the
+  existing validated pipeline: `python scripts/run_ingestion.py --full`.
+* Verified: 33 states, 652 districts, 124 crops, 242,296 agricultural records (240,338 field crops
+  + 1,958 coconut), 3,772 rainfall records, 0 rows with area <= 0, production < 0, or null yield.
+
+### 3. Files Created
+| File | Purpose |
+| :--- | :--- |
+| `docker-compose.yml` | Local PostgreSQL 17 development service |
+| `backend/app/core/errors.py` | `ApiError` hierarchy and error envelope helpers |
+| `backend/app/utils/serialization.py` | NumPy/NaN/NaT-safe JSON conversion |
+| `backend/app/schemas/common.py` | Error, methodology, filters, pagination, unit totals |
+| `backend/app/schemas/analytics.py` | All analytics response models |
+| `backend/app/schemas/records.py` | Records explorer models |
+| `backend/app/schemas/metadata.py` | Filter metadata models |
+| `backend/app/api/deps.py` | `DbSession` dependency |
+| `backend/app/api/routes/analytics.py` | 12 analytics endpoints |
+| `backend/app/api/routes/agriculture.py` | Records explorer endpoint |
+| `backend/app/api/routes/metadata.py` | Filter metadata endpoint |
+| `backend/app/services/analytics_service.py` | Analytics orchestration and response assembly |
+| `backend/app/services/records_service.py` | Database-side filtered, paginated records |
+| `backend/app/services/metadata_service.py` | Dependent filter options |
+| `backend/tests/test_stage5_api.py` | 46 endpoint/validation/failure integration tests |
+| `scripts/benchmark_api.py` | Repeatable endpoint latency benchmark |
+| `docs/API_DOCUMENTATION.md` | Endpoint reference, error contract, benchmarks |
+| `backend/README.md` | Backend layout, setup, testing, extension guide |
+
+### 4. Files Modified
+| File | Change |
+| :--- | :--- |
+| `ml/src/database/connection.py` | Added `ContextVar`-based `bind_engine()` and active-engine lookup |
+| `ml/src/analytics/agricultural_eda.py` | Total production/area/aggregate yield in summary; optional trend/season filters; empty-result safety |
+| `ml/src/analytics/crop_analysis.py` | `crop_id` in rankings/profile, category filter, configurable top lists |
+| `ml/src/analytics/regional_analysis.py` | State/crop/season/year filters, per-state unit totals, top crops/districts, empty diversity handling |
+| `ml/src/analytics/rainfall_analysis.py` | Filtered national trends, reusable state rainfall summary, empty-summary safety |
+| `ml/src/analytics/__init__.py` | Exported new analytics helpers |
+| `backend/app/main.py` | Routers, exception handlers, richer OpenAPI description |
+| `backend/app/schemas/__init__.py` | Schema exports |
+| `.env.example` | Documented local Docker and Neon options |
+| `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md` | Stage 5 reality appended/updated |
+
+### 5. Key Technical Decisions & Rationales
+1. **Reuse, don't reimplement, analytics.** Stage 4 SQL already encodes the project's statistical
+   rules. The API adds optional filters and serialisation rather than a second analytics layer.
+2. **Request-scoped engine binding.** `bind_engine()` stores the request's SQLAlchemy engine in a
+   `ContextVar`, so `run_query()` uses the injected session pool instead of a second module-level
+   pool. Notebook and script behaviour is unchanged when no override is bound.
+3. **HTTP/analytics separation.** Routes contain no SQL or pandas; services resolve filters and
+   convert DataFrames; `ml/` remains the analytical source of truth.
+4. **2015 partial-year handling.** 2015 contains only 561 field-crop records versus 10,000–17,000 in
+   complete years. Returning it without context produced a false −98.71% production change. Trend
+   points now expose `is_partial_year`, and summary change percentages end at 2014, matching the
+   Stage 4 reports. This is a data-honesty decision, not a cosmetic one.
+5. **Unit isolation at the API boundary.** Every field-crop endpoint filters
+   `yield_unit = 'Tonnes/Hectare'`; coconut is returned only in dedicated unit-total blocks. The
+   tests assert that coconut never appears in tonne rankings.
+6. **Database-side pagination.** District and record pagination uses `COUNT`, `OFFSET`, and `LIMIT`
+   in PostgreSQL. This keeps memory flat regardless of page depth.
+7. **Errors as a contract.** One envelope and a small status-code set make frontend handling
+   predictable. Database errors return a generic 503 while full driver details go to server logs.
+8. **Read-only integration tests.** Stage 4 queries rely on PostgreSQL-specific constructs
+   (`::numeric`, `PERCENTILE_CONT`, `STDDEV`), so SQLite fixtures are not viable. Tests run against
+   the real local database, skip when it is unreachable, and never write.
+
+### 6. Verification Commands & Results
+| Check | Command | Result | Status |
+| :--- | :--- | :--- | :--- |
+| Schema | `alembic upgrade head` | Existing `001_initial_schema` applied | **PASSED** |
+| Ingestion | `python scripts/run_ingestion.py --full` | 242,296 agricultural + 3,772 rainfall rows, 0 skipped | **PASSED** |
+| Data verification | `python scripts/run_ingestion.py --verify` | 0 null yields, 0 area <= 0, 0 negative production | **PASSED** |
+| Backend tests | `pytest backend/tests -q` | 52 passed | **PASSED** |
+| Analytics tests | `pytest ml/tests/test_analytics.py -q` | 11 passed | **PASSED** |
+| Benchmark | `python scripts/benchmark_api.py --iterations 10` | Median of medians 29.1 ms; slowest `/analytics/overview` 312.1 ms | **PASSED** |
+
+### 7. Test Coverage Detail
+`backend/tests/test_stage5_api.py` verifies:
+* Health and the presence of all 14 versioned endpoints in OpenAPI.
+* Overview coverage counts and field/coconut descriptive statistics.
+* Per-point aggregate-yield identity in trends, seasons, rankings, states, districts, and crops.
+* 2015 partial-year flagging and complete-period growth summary (1997→2014).
+* Crop filter echo, category filtering, and unknown-crop 404.
+* State and district totalling, sorting, pagination metadata, and page disjointness.
+* Karnataka field/coconut unit separation and mapped rainfall profile.
+* Shannon diversity ranking and `effective_crops = exp(H')`.
+* 115-year rainfall series, state scope, ranking, and correlation caveats for all scopes.
+* Records filtering, sorting, yield identity, and an empty result (`year=1901`).
+* Dependent metadata filtering by state.
+* 422 validation errors, 400 semantic filter errors, 404 unknown entities, and the error envelope.
+* Simulated `OperationalError` returning 503 without leaking "connection refused" or SQL.
+
+### 8. Known Limitations
+1. The API is synchronous because Stage 4 analytics are pandas/SQLAlchemy synchronous; at 242k rows
+   this is appropriate and avoids a premature async rewrite.
+2. `/analytics/overview` performs full-table descriptive statistics per request (~312 ms). Frontend
+   caching or a materialized summary is the natural Stage 6 optimization.
+3. Rainfall is state-level only; district rainfall is not available and is never synthesized.
+4. Correlation endpoints use the fixed 1997–2015 overlap window.
+5. Machine-learning prediction endpoints are intentionally absent until Stages 9–10.
+
+### 9. Immediate Next Steps
+* Await user review and approval of Stage 5.
+* Then proceed to **Stage 6 — Frontend Architecture and Core Dashboard**, consuming `/api/v1`
+  through the documented schemas, with dashboard-level caching for `/analytics/overview`.

@@ -1,0 +1,38 @@
+# KrishiInsights — Local Development PostgreSQL
+#
+# Optional local database for developers who do not want to depend on the shared
+# Neon instance. This file is additive: the Neon configuration in .env.example
+# remains fully supported and unchanged.
+#
+# Usage:
+#   docker compose up -d
+#   cp .env.example .env   # then pick the local DATABASE_URL block
+#   .venv/bin/alembic upgrade head
+#   .venv/bin/python scripts/run_ingestion.py --full
+#
+# The named volume keeps data between container restarts. Tear down without
+# losing data:        docker compose down
+# Tear down and reset: docker compose down -v
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: krishiinsights-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-krishiinsights_db}
+      POSTGRES_USER: ${POSTGRES_USER:-krishiinsights_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-krishiinsights_dev_password}
+      # Deterministic collation for reproducible ORDER BY results in dev.
+      POSTGRES_INITDB_ARGS: "--locale=C"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - krishiinsights_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-krishiinsights_user} -d ${POSTGRES_DB:-krishiinsights_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  krishiinsights_pgdata:

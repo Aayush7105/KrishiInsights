@@ -4,7 +4,7 @@ Calculates comprehensive national and macro-level agricultural statistics from N
 Strictly enforces unit isolation (Metric Tonnes vs Number of Nuts).
 """
 
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 import numpy as np
 import pandas as pd
 from ml.src.database.connection import run_query, load_agricultural_data
@@ -50,7 +50,10 @@ def calculate_overall_summary_statistics() -> Dict[str, Any]:
             ROUND(STDDEV(yield_amount)::numeric, 4) as std_yield,
             ROUND(MIN(yield_amount)::numeric, 4) as min_yield,
             ROUND(MAX(yield_amount)::numeric, 4) as max_yield,
-            ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY yield_amount) - PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY yield_amount))::numeric, 4) as iqr_yield
+            ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY yield_amount) - PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY yield_amount))::numeric, 4) as iqr_yield,
+            ROUND(SUM(area)::numeric, 2) as total_area,
+            ROUND(SUM(production)::numeric, 2) as total_production,
+            ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield
         FROM agricultural_records
         WHERE yield_unit = 'Tonnes/Hectare';
     """
@@ -78,7 +81,10 @@ def calculate_overall_summary_statistics() -> Dict[str, Any]:
             ROUND(STDDEV(yield_amount)::numeric, 2) as std_yield,
             ROUND(MIN(yield_amount)::numeric, 2) as min_yield,
             ROUND(MAX(yield_amount)::numeric, 2) as max_yield,
-            ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY yield_amount) - PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY yield_amount))::numeric, 2) as iqr_yield
+            ROUND((PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY yield_amount) - PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY yield_amount))::numeric, 2) as iqr_yield,
+            ROUND(SUM(area)::numeric, 2) as total_area,
+            ROUND(SUM(production)::numeric, 2) as total_production,
+            ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield
         FROM agricultural_records
         WHERE yield_unit = 'Nuts/Hectare';
     """
@@ -90,66 +96,135 @@ def calculate_overall_summary_statistics() -> Dict[str, Any]:
         "coconut": coconut_df.iloc[0].to_dict()
     }
 
-def get_annual_production_trends(unit_filter: str = "Tonnes/Hectare") -> pd.DataFrame:
+def get_annual_production_trends(
+    unit_filter: str = "Tonnes/Hectare",
+    crop_name: Optional[str] = None,
+    state_name: Optional[str] = None,
+    season: Optional[str] = None,
+    year_range: Optional[Tuple[int, int]] = None
+) -> pd.DataFrame:
     """
     Calculates annual total production, total cultivated area, and mathematically
     sound aggregate yield (Sum(Production) / Sum(Area)) from 1997 to 2015.
     Also computes year-over-year (YoY) percentage changes.
+
+    Optional filters (used by the Stage 5 API) narrow the aggregation by crop,
+    state, season, or harvest-year range while preserving the default Stage 4
+    behaviour when no filters are supplied.
     """
-    sql = """
+    joins = ""
+    where = "WHERE a.yield_unit = :unit"
+    params: Dict[str, Any] = {"unit": unit_filter}
+
+    if crop_name:
+        joins += "\n        JOIN crops c ON a.crop_id = c.id"
+        where += " AND c.crop_name = :crop_name"
+        params["crop_name"] = crop_name
+    if state_name:
+        joins += "\n        JOIN states s ON a.state_id = s.id"
+        where += " AND s.state_name = :state_name"
+        params["state_name"] = state_name
+    if season:
+        where += " AND a.season = :season"
+        params["season"] = season
+    if year_range:
+        where += " AND a.year >= :min_year AND a.year <= :max_year"
+        params["min_year"] = year_range[0]
+        params["max_year"] = year_range[1]
+
+    sql = f"""
         SELECT 
-            year,
-            ROUND(SUM(production)::numeric, 2) as total_production,
-            ROUND(SUM(area)::numeric, 2) as total_area,
-            ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield,
+            a.year,
+            ROUND(SUM(a.production)::numeric, 2) as total_production,
+            ROUND(SUM(a.area)::numeric, 2) as total_area,
+            ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
             COUNT(*) as record_count
-        FROM agricultural_records
-        WHERE yield_unit = :unit
-        GROUP BY year
-        ORDER BY year ASC;
+        FROM agricultural_records a
+        {joins}
+        {where}
+        GROUP BY a.year
+        ORDER BY a.year ASC;
     """
-    df = run_query(sql, {"unit": unit_filter})
-    
+    df = run_query(sql, params)
+
+    if df.empty:
+        for column in (
+            "production_yoy_pct", "area_yoy_pct", "yield_yoy_pct",
+            "production_index_1997", "area_index_1997", "yield_index_1997",
+        ):
+            df[column] = pd.Series(dtype="float64")
+        return df
+
     # Calculate Year-over-Year (YoY) percentage changes
     df["production_yoy_pct"] = df["total_production"].pct_change() * 100
     df["area_yoy_pct"] = df["total_area"].pct_change() * 100
     df["yield_yoy_pct"] = df["aggregate_yield"].pct_change() * 100
 
-    # Long-term change (relative to base year 1997)
+    # Long-term change relative to the first year in the returned series
+    # (1997 for the unfiltered national series; the filtered start year otherwise).
     base_prod = df.iloc[0]["total_production"]
     base_area = df.iloc[0]["total_area"]
     base_yield = df.iloc[0]["aggregate_yield"]
-    df["production_index_1997"] = (df["total_production"] / base_prod) * 100
-    df["area_index_1997"] = (df["total_area"] / base_area) * 100
-    df["yield_index_1997"] = (df["aggregate_yield"] / base_yield) * 100
+    df["production_index_1997"] = (df["total_production"] / base_prod * 100) if base_prod else np.nan
+    df["area_index_1997"] = (df["total_area"] / base_area * 100) if base_area else np.nan
+    df["yield_index_1997"] = (df["aggregate_yield"] / base_yield * 100) if base_yield else np.nan
 
     return df
 
-def get_seasonal_distribution(exclude_coconut: bool = True) -> pd.DataFrame:
+def get_seasonal_distribution(
+    exclude_coconut: bool = True,
+    crop_name: Optional[str] = None,
+    state_name: Optional[str] = None,
+    year_range: Optional[Tuple[int, int]] = None
+) -> pd.DataFrame:
     """
     Compares agricultural performance across Kharif, Rabi, Summer, Autumn, Winter, and Whole Year.
     Whole Year records are cataloged as separate non-seasonal administrative submissions.
+
+    Optional crop, state, and year-range filters are used by the Stage 5 API.
     """
-    unit_clause = "AND yield_unit = 'Tonnes/Hectare'" if exclude_coconut else ""
+    unit_clause = "AND a.yield_unit = 'Tonnes/Hectare'" if exclude_coconut else ""
+    joins = ""
+    params: Dict[str, Any] = {}
+
+    if crop_name:
+        joins += "\n        JOIN crops c ON a.crop_id = c.id"
+        unit_clause += " AND c.crop_name = :crop_name"
+        params["crop_name"] = crop_name
+    if state_name:
+        joins += "\n        JOIN states s ON a.state_id = s.id"
+        unit_clause += " AND s.state_name = :state_name"
+        params["state_name"] = state_name
+    if year_range:
+        unit_clause += " AND a.year >= :min_year AND a.year <= :max_year"
+        params["min_year"] = year_range[0]
+        params["max_year"] = year_range[1]
+
     sql = f"""
         SELECT 
-            season,
+            a.season,
             COUNT(*) as record_count,
-            ROUND(SUM(production)::numeric, 2) as total_production,
-            ROUND(SUM(area)::numeric, 2) as total_area,
-            ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield,
-            COUNT(DISTINCT crop_id) as distinct_crops,
-            COUNT(DISTINCT state_id) as distinct_states
-        FROM agricultural_records
+            ROUND(SUM(a.production)::numeric, 2) as total_production,
+            ROUND(SUM(a.area)::numeric, 2) as total_area,
+            ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
+            COUNT(DISTINCT a.crop_id) as distinct_crops,
+            COUNT(DISTINCT a.state_id) as distinct_states
+        FROM agricultural_records a
+        {joins}
         WHERE 1=1 {unit_clause}
-        GROUP BY season
+        GROUP BY a.season
         ORDER BY total_production DESC;
     """
-    df = run_query(sql)
+    df = run_query(sql, params)
+    if df.empty:
+        df["production_share_pct"] = pd.Series(dtype="float64")
+        df["area_share_pct"] = pd.Series(dtype="float64")
+        return df
+
     total_prod = df["total_production"].sum()
     total_area = df["total_area"].sum()
-    df["production_share_pct"] = (df["total_production"] / total_prod) * 100
-    df["area_share_pct"] = (df["total_area"] / total_area) * 100
+    df["production_share_pct"] = (df["total_production"] / total_prod * 100) if total_prod else np.nan
+    df["area_share_pct"] = (df["total_area"] / total_area * 100) if total_area else np.nan
     return df
 
 def get_yearly_record_distribution() -> pd.DataFrame:

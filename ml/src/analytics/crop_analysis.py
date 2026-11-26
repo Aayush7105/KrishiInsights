@@ -8,7 +8,7 @@ import pandas as pd
 import numpy as np
 from ml.src.database.connection import run_query
 
-def get_crop_historical_profile(crop_name: str) -> Dict[str, Any]:
+def get_crop_historical_profile(crop_name: str, top_limit: int = 5) -> Dict[str, Any]:
     """
     Computes deep statistical profile for a single crop over 1997-2015:
     - Annual production, area, and aggregate yield
@@ -16,22 +16,26 @@ def get_crop_historical_profile(crop_name: str) -> Dict[str, Any]:
     - Production variability (Coefficient of Variation)
     - Top producing states and districts
     - Seasonal production split
+
+    ``top_limit`` controls how many state/district rows are returned (default 5,
+    matching the Stage 4 behaviour).
     """
     # 1. Annual trend
     trend_sql = """
         SELECT 
-            year,
-            ROUND(SUM(production)::numeric, 2) as production,
-            ROUND(SUM(area)::numeric, 2) as area,
-            ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield,
+            MAX(c.id) as crop_id,
+            a.year,
+            ROUND(SUM(a.production)::numeric, 2) as production,
+            ROUND(SUM(a.area)::numeric, 2) as area,
+            ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
             COUNT(*) as record_count,
-            MAX(production_unit) as production_unit,
-            MAX(yield_unit) as yield_unit
+            MAX(a.production_unit) as production_unit,
+            MAX(a.yield_unit) as yield_unit
         FROM agricultural_records a
         JOIN crops c ON a.crop_id = c.id
         WHERE c.crop_name = :crop_name
-        GROUP BY year
-        ORDER BY year ASC;
+        GROUP BY a.year
+        ORDER BY a.year ASC;
     """
     trend_df = run_query(trend_sql, {"crop_name": crop_name})
     if trend_df.empty:
@@ -58,9 +62,9 @@ def get_crop_historical_profile(crop_name: str) -> Dict[str, Any]:
         WHERE c.crop_name = :crop_name
         GROUP BY s.state_name
         ORDER BY total_production DESC
-        LIMIT 5;
+        LIMIT :limit;
     """
-    top_states_df = run_query(state_sql, {"crop_name": crop_name})
+    top_states_df = run_query(state_sql, {"crop_name": crop_name, "limit": top_limit})
 
     # 4. Top producing districts (composite state + district)
     dist_sql = """
@@ -77,9 +81,9 @@ def get_crop_historical_profile(crop_name: str) -> Dict[str, Any]:
         WHERE c.crop_name = :crop_name
         GROUP BY s.state_name, d.district_name
         ORDER BY total_production DESC
-        LIMIT 5;
+        LIMIT :limit;
     """
-    top_districts_df = run_query(dist_sql, {"crop_name": crop_name})
+    top_districts_df = run_query(dist_sql, {"crop_name": crop_name, "limit": top_limit})
 
     # 5. Seasonal split
     season_sql = """
@@ -98,6 +102,7 @@ def get_crop_historical_profile(crop_name: str) -> Dict[str, Any]:
     seasonal_df = run_query(season_sql, {"crop_name": crop_name})
 
     return {
+        "crop_id": int(trend_df.iloc[0]["crop_id"]),
         "crop_name": crop_name,
         "production_unit": trend_df.iloc[0]["production_unit"],
         "yield_unit": trend_df.iloc[0]["yield_unit"],
@@ -116,7 +121,8 @@ def get_crop_historical_profile(crop_name: str) -> Dict[str, Any]:
 def get_top_crops_rankings(
     metric: str = "production",
     limit: int = 10,
-    min_observations: int = 100
+    min_observations: int = 100,
+    crop_category: Optional[str] = None
 ) -> pd.DataFrame:
     """
     Generates standardized rankings across 124 crops.
@@ -125,14 +131,23 @@ def get_top_crops_rankings(
     - 'production': Total cumulative volume (Tonnes)
     - 'area': Total cumulative cultivated area (Hectares)
     - 'yield': Aggregate efficiency (Sum(Prod)/Sum(Area) in Tonnes/Ha)
+
+    ``crop_category`` optionally restricts rankings to one crop category
+    (for example 'Cereal' or 'Pulse').
     """
     valid_metrics = ["production", "area", "yield"]
     if metric not in valid_metrics:
         raise ValueError(f"Invalid metric '{metric}'. Choose from {valid_metrics}")
 
+    category_clause = "AND c.crop_category = :category" if crop_category else ""
+    params = {"min_obs": min_observations, "limit": limit}
+    if crop_category:
+        params["category"] = crop_category
+
     if metric == "production":
-        sql = """
+        sql = f"""
             SELECT 
+                c.id as crop_id,
                 c.crop_name,
                 c.crop_category,
                 a.production_unit,
@@ -142,15 +157,16 @@ def get_top_crops_rankings(
                 COUNT(*) as observations
             FROM agricultural_records a
             JOIN crops c ON a.crop_id = c.id
-            WHERE a.yield_unit = 'Tonnes/Hectare'
-            GROUP BY c.crop_name, c.crop_category, a.production_unit
+            WHERE a.yield_unit = 'Tonnes/Hectare' {category_clause}
+            GROUP BY c.id, c.crop_name, c.crop_category, a.production_unit
             HAVING COUNT(*) >= :min_obs
             ORDER BY total_production DESC
             LIMIT :limit;
         """
     elif metric == "area":
-        sql = """
+        sql = f"""
             SELECT 
+                c.id as crop_id,
                 c.crop_name,
                 c.crop_category,
                 ROUND(SUM(a.area)::numeric, 2) as total_area,
@@ -160,15 +176,16 @@ def get_top_crops_rankings(
                 COUNT(*) as observations
             FROM agricultural_records a
             JOIN crops c ON a.crop_id = c.id
-            WHERE a.yield_unit = 'Tonnes/Hectare'
-            GROUP BY c.crop_name, c.crop_category, a.yield_unit
+            WHERE a.yield_unit = 'Tonnes/Hectare' {category_clause}
+            GROUP BY c.id, c.crop_name, c.crop_category, a.yield_unit
             HAVING COUNT(*) >= :min_obs
             ORDER BY total_area DESC
             LIMIT :limit;
         """
     else:  # yield
-        sql = """
+        sql = f"""
             SELECT 
+                c.id as crop_id,
                 c.crop_name,
                 c.crop_category,
                 ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
@@ -178,13 +195,13 @@ def get_top_crops_rankings(
                 COUNT(*) as observations
             FROM agricultural_records a
             JOIN crops c ON a.crop_id = c.id
-            WHERE a.yield_unit = 'Tonnes/Hectare'
-            GROUP BY c.crop_name, c.crop_category, a.yield_unit
+            WHERE a.yield_unit = 'Tonnes/Hectare' {category_clause}
+            GROUP BY c.id, c.crop_name, c.crop_category, a.yield_unit
             HAVING COUNT(*) >= :min_obs
             ORDER BY aggregate_yield DESC
             LIMIT :limit;
         """
-    return run_query(sql, {"min_obs": min_observations, "limit": limit})
+    return run_query(sql, params)
 
 def get_crop_growth_and_decline_rankings(
     base_window: tuple = (1997, 1999),

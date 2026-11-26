@@ -4,6 +4,44 @@ All notable changes to the KrishiInsights project will be documented in this fil
 
 ---
 
+## [Stage 5: FastAPI Backend & Analytics APIs] — 2026-11-26
+
+### Added
+- **Versioned REST API (`/api/v1`, 14 endpoints + health):**
+  - `analytics/overview`, `analytics/trends/annual`, `analytics/seasons`.
+  - `analytics/crops/rankings`, `analytics/crops/{crop_id}/performance`.
+  - `analytics/regions/states`, `analytics/regions/states/{state_id}`, `analytics/regions/districts`, `analytics/regions/diversity`.
+  - `analytics/rainfall/trends`, `analytics/rainfall/regions`, `analytics/rainfall/correlations`.
+  - `agriculture/records` (paginated explorer) and `metadata/filters` (dependent filter options).
+- **Pydantic v2 schemas (`backend/app/schemas/`):** `common.py`, `analytics.py`, `records.py`, `metadata.py`, with explicit units, pagination metadata, applied filters, and methodology notes.
+- **Service layer (`backend/app/services/`):** `analytics_service.py`, `records_service.py`, `metadata_service.py`. HTTP routing is kept separate from analytical logic.
+- **Request-scoped engine binding (`ml/src/database/connection.py`):** `ContextVar`-based `bind_engine()` so Stage 4 analytics reuse the FastAPI session's connection pool.
+- **Optional filters in Stage 4 analytics:** `agricultural_eda.py` (crop/state/season/year-range trends and seasons), `crop_analysis.py` (crop id/category, configurable top lists), `regional_analysis.py` (state filters, per-state crop/district/unit summaries), `rainfall_analysis.py` (state/year filters, reusable state rainfall summary).
+- **Consistent error handling (`backend/app/core/errors.py`, `main.py`):** 400 `invalid_filter`, 404 `not_found`, 422 `validation_error`, 503 `database_unavailable`, 500 `internal_error`, all in a single envelope with no driver/SQL leakage.
+- **Serialization utilities (`backend/app/utils/serialization.py`):** NumPy/NaN/NaT-safe conversion before Pydantic validation.
+- **Database-side pagination and aggregation** for districts and records via SQLAlchemy `select`, joins, `count`, `offset`, and `limit`; no full-table loads in the explorer.
+- **Stage 5 test suite (`backend/tests/test_stage5_api.py`):** 46 integration tests covering every endpoint, invariants, pagination, empty results, validation failures, unknown entities, and simulated database failure.
+- **Benchmark script (`scripts/benchmark_api.py`):** repeatable median/mean/p95/max latency measurement for all endpoints.
+- **Documentation:** `docs/API_DOCUMENTATION.md` and `backend/README.md` created; `README.md`, `docs/ARCHITECTURE.md`, and `docs/DEVELOPMENT_LOG.md` updated.
+
+### Changed
+- **Local development database:** `docker-compose.yml` added for PostgreSQL 17 (`krishiinsights_db`); `.env.example` restructured into Option A (local Docker) and Option B (Neon), with Neon remaining fully supported.
+- **Annual trends semantics:** 2015 is a documented partial DES reporting year. Trend points retain it with `is_partial_year: true`, while change percentages use the last complete year (2014), preventing a misleading −98% production drop.
+- **Backend configuration:** `main.py` now registers analytics/agriculture/metadata routers, structured exception handlers, and richer OpenAPI metadata.
+
+### Fixed
+- **Stage 4 empty-result crashes:** annual trends, seasonal distribution, state diversity, rainfall trends, and rainfall summary statistics now return empty/None-safe structures instead of raising on empty filters.
+- **District identity:** district responses include both `district_id` and `state_id`/`state_name`, preventing cross-state name collisions.
+- **Coconut unit leakage:** rankings, seasons, state leaderboards, and aggregate yield explicitly exclude `Nuts/Hectare` records from field-crop comparisons.
+
+### Verified
+- `pytest backend/tests -q` → **52 passed** (6 pre-existing + 46 Stage 5).
+- `pytest ml/tests/test_analytics.py -q` → **11 passed**.
+- Ingestion verification: 242,296 agricultural records (240,338 field crops + 1,958 coconut), 3,772 rainfall records, 33 states, 652 districts, 124 crops, 0 invalid area/yield records.
+- Endpoint benchmark: median of medians 29.1 ms; slowest endpoint `/analytics/overview` at 312.1 ms.
+
+---
+
 ## [Stage 4: Independent Verification & Quality Audit] — 2026-11-18
 
 ### Audited & Verified

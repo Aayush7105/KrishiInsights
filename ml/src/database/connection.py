@@ -6,7 +6,9 @@ Queries the primary Neon Serverless PostgreSQL database efficiently.
 import os
 import sys
 import logging
-from typing import Optional, Tuple, Dict, Any
+import contextvars
+from contextlib import contextmanager
+from typing import Iterator, Optional, Tuple, Dict, Any
 import pandas as pd
 from dotenv import dotenv_values, load_dotenv
 from sqlalchemy import create_engine, text
@@ -32,6 +34,11 @@ load_dotenv(os.path.join(_root_dir, "backend", ".env"))
 
 _ENGINE: Optional[Engine] = None
 _SESSION_FACTORY: Optional[sessionmaker] = None
+
+# Request-scoped engine override used by the FastAPI service layer. Keeping this
+# in a ContextVar (instead of mutating the module singleton) means concurrent
+# backend requests cannot leak a session engine into one another.
+_ENGINE_OVERRIDE = contextvars.ContextVar("krishiinsights_engine_override", default=None)
 
 def _normalize_url(url: str) -> str:
     """Normalizes PostgreSQL URLs to use psycopg2 dialect for SQLAlchemy."""
@@ -69,9 +76,35 @@ def get_session() -> Session:
         _SESSION_FACTORY = sessionmaker(autocommit=False, autoflush=False, bind=get_engine())
     return _SESSION_FACTORY()
 
+def get_active_engine() -> Engine:
+    """
+    Returns the request-scoped engine override when one is bound, otherwise the
+    module-level singleton engine.
+
+    This is what lets the FastAPI layer reuse the Stage 4 analytics functions
+    while still going through the application's SQLAlchemy engine / connection
+    pool instead of opening a second, independent connection pool.
+    """
+    return _ENGINE_OVERRIDE.get() or get_engine()
+
+@contextmanager
+def bind_engine(engine: Engine) -> Iterator[None]:
+    """
+    Temporarily routes analytics queries through the supplied engine.
+
+    Safe for concurrent use: the override is stored in a ContextVar and reset on
+    exit. Standalone scripts, notebooks, and the existing ML test suite continue
+    to use the default engine when no override is bound.
+    """
+    token = _ENGINE_OVERRIDE.set(engine)
+    try:
+        yield
+    finally:
+        _ENGINE_OVERRIDE.reset(token)
+
 def run_query(sql_query: str, params: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
-    """Executes a SQL query against Neon and returns a Pandas DataFrame."""
-    engine = get_engine()
+    """Executes a SQL query against the active engine and returns a Pandas DataFrame."""
+    engine = get_active_engine()
     with engine.connect() as conn:
         df = pd.read_sql(text(sql_query), conn, params=params or {})
     return df

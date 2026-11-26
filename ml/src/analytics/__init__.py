@@ -20,13 +20,17 @@ from ml.src.analytics.regional_analysis import (
     compare_states,
     get_top_producing_districts,
     compare_districts,
-    calculate_state_crop_diversity
+    calculate_state_crop_diversity,
+    get_state_totals_by_unit,
+    get_state_crop_performance,
+    get_state_district_performance
 )
 from ml.src.analytics.rainfall_analysis import (
     get_national_annual_rainfall_trends,
     get_rainfall_summary_statistics,
     get_state_rainfall_profile,
-    get_top_wettest_and_driest_states
+    get_top_wettest_and_driest_states,
+    get_state_rainfall_summary
 )
 from ml.src.analytics.correlation_analysis import (
     calculate_seasonal_correlations,
@@ -54,10 +58,14 @@ __all__ = [
     "get_top_producing_districts",
     "compare_districts",
     "calculate_state_crop_diversity",
+    "get_state_totals_by_unit",
+    "get_state_crop_performance",
+    "get_state_district_performance",
     "get_national_annual_rainfall_trends",
     "get_rainfall_summary_statistics",
     "get_state_rainfall_profile",
     "get_top_wettest_and_driest_states",
+    "get_state_rainfall_summary",
     "calculate_seasonal_correlations",
     "calculate_crop_rainfall_correlations",
     "calculate_state_level_rainfall_sensitivity",
