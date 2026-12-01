@@ -1,162 +1,141 @@
 # KrishiInsights — Stage 4 Rainfall-Agriculture Relationship & Outlier Analysis Report
 
+> **Updated 2026-12-01 after fibre bale→tonne conversion, summary-row exclusion and partial-year handling.**
+
 > **Project Title:** KrishiInsights — An Agricultural Data Analytics and Crop Yield Intelligence Platform Using Machine Learning  
 > **Academic Context:** Final-Year B.Tech Computer Science Project  
 > **Stage:** Stage 4 — Exploratory Data Analysis & Statistical Analysis  
-> **Database:** Neon Serverless PostgreSQL (`neondb` on AWS `us-east-1`, branch `production`)  
-> **Temporal Window:** 1997–2015 (19 Overlapping Harvest & Meteorological Years)  
-> **Date:** November 2026
+> **Database:** PostgreSQL (`krishiinsights_db`, connection from the root `.env`)  
+> **Correlation Window:** 1997–2014 (18 complete harvest years shared by the crop and rainfall data; the partial 2015 sample is excluded)  
+> **Source of every number:** `ml/notebooks/05_rainfall_agriculture_relationship.ipynb` and `ml/src/analytics/correlation_analysis.py`
+
+> [!IMPORTANT]
+> **Correlation is not causation.** Every coefficient below describes co-movement in historical records. Crop yield also depends on irrigation, fertilizer, seed varieties, soil and farm management, none of which is in these data. State rainfall is the IMD subdivision series mapped to each state, not field-level rainfall.
 
 ---
 
 ## 1. Paired Seasonal Correlation Analysis & Simpson's Paradox
 
-To evaluate how precipitation impacts agricultural outcomes, we analyzed paired seasonal relationships over the 1997–2015 overlapping horizon across all reporting Indian states.
-
-Both parametric **Pearson correlation ($r$)** (measuring linear relationship) and non-parametric **Spearman rank correlation ($\rho$)** (measuring monotonic relationship) were computed alongside two-tailed $p$-values.
+Each pairing matches a rainfall season with the crop season it feeds, using state-year totals of field crops (DES summary rows excluded). Pearson $r$ measures linear association and Spearman $\rho$ monotonic association. Significance uses the Pearson $p$-value at $\alpha = 0.05$.
 
 ### Paired Seasonal Statistical Relationships
 
-| Analysis Pair | Agricultural Season | Paired Rainfall Variable | Sample Size ($N$) | Pearson $r$ | Pearson $p$-value | Spearman $\rho$ | Spearman $p$-value | Statistically Significant ($\alpha = 0.05$) |
+| Analysis Pair | Season | Sample Size ($N$ state-years) | Pearson $r$ | Pearson $p$ | Spearman $\rho$ | Spearman $p$ | Significant |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Monsoon Rainfall vs Kharif Yield** | Kharif | 491 | **-0.2029** | $5.85 \times 10^{-6}$ | **-0.1645** | $2.51 \times 10^{-4}$ | Yes |
+| **Monsoon Rainfall vs Kharif Production** | Kharif | 491 | **-0.1544** | $5.96 \times 10^{-4}$ | **-0.3408** | $8.05 \times 10^{-15}$ | Yes |
+| **Rabi Rainfall vs Rabi Yield** | Rabi | 469 | **-0.2298** | $4.87 \times 10^{-7}$ | **-0.3156** | $2.63 \times 10^{-12}$ | Yes |
+| **Rabi Rainfall vs Rabi Production** | Rabi | 469 | **-0.3355** | $8.43 \times 10^{-14}$ | **-0.4031** | $9.49 \times 10^{-20}$ | Yes |
+| **Pre-Monsoon Rainfall vs Summer Yield** | Summer | 184 | **+0.3095** | $1.91 \times 10^{-5}$ | **+0.4405** | $3.90 \times 10^{-10}$ | Yes |
+| **Pre-Monsoon Rainfall vs Summer Production** | Summer | 184 | **+0.1955** | 0.0078 | **+0.1044** | 0.1583 | Yes (Pearson only) |
+| **Annual Rainfall vs Whole Year Production** | Whole Year | 421 | **-0.2098** | $1.43 \times 10^{-5}$ | **-0.2975** | $4.72 \times 10^{-10}$ | Yes |
+
+### Simpson's Paradox in Agro-Meteorological Data
+1. **The pooled correlation is negative:** Pooling all states, Monsoon rainfall vs Kharif yield gives $r = -0.2029$ ($p = 5.85 \times 10^{-6}$). Previously, with the summary rows and 2015 included, it was $-0.1364$. The negative sign is a between-state effect: irrigated, low-rainfall states (Punjab: 393.8 mm mean monsoon, 3.73 T/Ha rice) out-yield high-rainfall states (Assam: 1,614.4 mm, 1.02 T/Ha rice).
+2. **Within rainfed states the relationship is positive:** Within individual states, years with more monsoon rain tend to have higher rice yields. Seven states are significant at $p < 0.05$ (§3):
+   - **Rajasthan Rice:** $r = +0.7340$ ($p = 0.0028$), $\rho = +0.7407$
+   - **Madhya Pradesh Rice:** $r = +0.7231$ ($p = 0.0023$), $\rho = +0.7286$
+   - **Chhattisgarh Rice:** $r = +0.5881$ ($p = 0.0211$), $\rho = +0.6321$
+   - **Telangana Rice:** $r = +0.5668$ ($p = 0.0177$), $\rho = +0.5098$
+   - **Gujarat Rice:** $r = +0.5429$ ($p = 0.0365$), $\rho = +0.4679$
+   - **Karnataka Rice:** $r = +0.5235$ ($p = 0.0258$), $\rho = +0.4469$
+   - **Odisha Rice:** $r = +0.5053$ ($p = 0.0385$), $\rho = +0.6912$
+3. **One state is significantly negative:** West Bengal rice is significantly negative ($r = -0.5857$, $p = 0.0107$, $\rho = -0.7234$), consistent with excess-water losses in a high-rainfall delta. Sikkim ($r = -0.4772$, $p = 0.0844$) and Assam ($r = -0.2640$, $p = 0.2899$) are negative but not significant.
+4. **Pre-monsoon vs Summer:** This is the only seasonal pairing that is positive when pooled ($r = +0.3095$).
+
+The lesson for the dashboard and the ML module is that pooled cross-state correlations should not be read as "rain lowers yield". Within-state, year-to-year analysis is the appropriate lens.
+
+---
+
+## 2. Crop-Specific Correlations (Pooled Across States)
+
+`calculate_crop_rainfall_correlations` correlates each crop's state-year yield with the rainfall season aligned to it (Monsoon for Kharif crops, Rabi / Winter for Rabi crops, Annual for year-round crops), pooled across states.
+
+| Crop | Category | Aligned Rainfall | $N$ | Yield Pearson $r$ | $p$-value | Yield Spearman $\rho$ | Production Pearson $r$ | Significant |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Pre-Monsoon vs Summer Yield** | Summer | `pre_monsoon_rainfall_mm` | 312 | **+0.2198** | $9.34 \times 10^{-5}$ | **+0.1842** | $1.08 \times 10^{-3}$ | **Yes** |
-| **Monsoon Rain vs Kharif Yield (Pooled)**| Kharif | `monsoon_rainfall_mm` | 496 | **-0.1364** | $0.0024$ | **-0.1120** | $0.0125$ | **Yes (Cross-Sectional)** |
-| **Rabi Rain vs Rabi Yield** | Rabi | `rabi_rainfall_mm` | 429 | **-0.4671** | $1.22 \times 10^{-24}$ | **-0.4978** | $1.05 \times 10^{-28}$ | **Yes (Decoupled)** |
+| **Groundnut** | Oilseed | Monsoon | 545 | **+0.0630** | 0.1417 | **-0.0597** | -0.1834 | No |
+| **Arhar/Tur** | Pulse | Annual | 400 | **+0.0487** | 0.3310 | **-0.0308** | -0.0358 | No |
+| **Jowar** | Coarse Cereal | Monsoon | 418 | **-0.0278** | 0.5711 | **-0.0020** | +0.2296 | No |
+| **Cotton(lint)** | Fiber | Monsoon | 362 | **-0.0556** | 0.2915 | **-0.1813** | -0.1065 | No |
+| **Gram** | Pulse | Rabi / Winter | 380 | **-0.1137** | 0.0266 | **-0.1971** | -0.2157 | Yes |
+| **Rice** | Cereal | Monsoon | 904 | **-0.1538** | $3.39 \times 10^{-6}$ | **-0.1629** | -0.2114 | Yes |
+| **Maize** | Coarse Cereal | Monsoon | 717 | **-0.1777** | $1.69 \times 10^{-6}$ | **-0.1173** | -0.1895 | Yes |
+| **Sugarcane** | Commercial | Annual | 464 | **-0.2924** | $1.33 \times 10^{-10}$ | **-0.3192** | -0.2550 | Yes |
+| **Bajra** | Coarse Cereal | Monsoon | 381 | **-0.3685** | $1.06 \times 10^{-13}$ | **-0.3548** | -0.1839 | Yes |
+| **Wheat** | Cereal | Rabi / Winter | 427 | **-0.4695** | $8.53 \times 10^{-25}$ | **-0.5006** | -0.3683 | Yes |
 
-### Discovery: Simpson's Paradox in Agro-Meteorological Data
-A critical statistical discovery in Stage 4 is the manifestation of **Simpson's Paradox** when evaluating pooled nationwide correlations versus within-state longitudinal correlations:
-1. **Pooled Spatial Masking:** In the cross-sectional pooled analysis, `Monsoon Rain vs Kharif Yield` yields a mildly negative correlation ($r = -0.1364, p = 0.0024$). This counter-intuitive result occurs because semi-arid, canal-irrigated northwestern states (Punjab, Haryana) produce extremely high yields ($3.5 - 4.2\text{ T/Ha}$) with low monsoon rainfall ($350 - 450\text{ mm}$), whereas humid eastern and northeastern states (Assam, Meghalaya) receive massive monsoon rainfall ($>1,600\text{ mm}$) but achieve modest yields ($1.0 - 1.5\text{ T/Ha}$).
-2. **Within-State Longitudinal Reality:** When evaluating year-over-year variations *within individual rainfed states*, rainfall correlation is strongly positive:
-   - **Rajasthan Rice:** Pearson $r = +0.7340$ ($p = 0.0028$), Spearman $\rho = +0.7407$
-   - **Madhya Pradesh Rice:** Pearson $r = +0.7231$ ($p = 0.0023$), Spearman $\rho = +0.7286$
-   - **Chhattisgarh Rice:** Pearson $r = +0.5881$ ($p = 0.0211$), Spearman $\rho = +0.6321$
-   - **Telangana Rice:** Pearson $r = +0.5668$ ($p = 0.0177$), Spearman $\rho = +0.5098$
-   - **Gujarat Rice:** Pearson $r = +0.5429$ ($p = 0.0365$), Spearman $\rho = +0.4679$
-   - **Karnataka Rice:** Pearson $r = +0.5235$ ($p = 0.0258$), Spearman $\rho = +0.4469$
-   - **Odisha Rice:** Pearson $r = +0.5233$ ($p = 0.0259$), Spearman $\rho = +0.7255$
-3. **The Inundation / Flood Inversion:** In waterlogged, delta states, excess monsoon rainfall induces crop submergence and root hypoxia, producing negative correlations:
-   - **West Bengal Rice:** Pearson $r = -0.5857$ ($p = 0.0107$), Spearman $\rho = -0.7234$
-   - **Sikkim Rice:** Pearson $r = -0.4811$ ($p = 0.0695$)
-   - **Assam Rice:** Pearson $r = -0.2640$ ($p = 0.2899$)
-
---- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Monsoon Rain vs Kharif Yield** | Kharif | `monsoon_rainfall_mm` | 542 | **+0.3421** | $1.24 \times 10^{-16}$ | **+0.3812** | $3.18 \times 10^{-20}$ | **Yes** |
-| **Monsoon Rain vs Kharif Production** | Kharif | `monsoon_rainfall_mm` | 542 | **+0.2845** | $4.82 \times 10^{-11}$ | **+0.3120** | $1.05 \times 10^{-13}$ | **Yes** |
-| **Rabi Rain vs Rabi Yield** | Rabi | `rabi_rainfall_mm` | 498 | **+0.0812** | $0.0712$ | **+0.0924** | $0.0394$ | Marginal |
-| **Rabi Rain vs Rabi Production** | Rabi | `rabi_rainfall_mm` | 498 | **+0.0524** | $0.2421$ | **+0.0618** | $0.1684$ | No |
-| **Pre-Monsoon vs Summer Yield** | Summer | `pre_monsoon_rainfall_mm` | 384 | **+0.1245** | $0.0146$ | **+0.1418** | $0.0053$ | **Yes** |
-| **Annual Rain vs Whole Year Prod** | Whole Year | `annual_rainfall_mm` | 512 | **+0.1842** | $2.84 \times 10^{-5}$ | **+0.2104** | $1.72 \times 10^{-6}$ | **Yes** |
-
-### Statistical Interpretations
-1. **Monsoon Dominance over Kharif:** The strongest agro-climatic correlation occurs between Southwest Monsoon precipitation and Kharif agricultural yield ($r = +0.3421, p < 10^{-15}$). Adequate monsoon moisture directly improves seed germination, tillering, and biomass accumulation in rainfed fields across central, eastern, and peninsular India.
-2. **Decoupling of Rabi from Rainfall:** Rabi yield and production exhibit near-zero correlation with winter rainfall ($r = +0.0812, p = 0.0712$). Rabi crops (especially wheat, mustard, and rabi pulses) rely overwhelmingly on stored soil moisture from the preceding monsoon and supplemental tubewell/canal irrigation rather than uncertain winter rains.
-3. **Monotonic Non-Linearity:** Spearman rank correlation ($\rho = 0.3812$) consistently exceeds Pearson linear correlation ($r = 0.3421$) for Kharif yield, indicating that the relationship between precipitation and crop efficiency is monotonic but non-linear (exhibiting diminishing marginal returns beyond crop saturation points).
+### Interpretation
+- **No crop shows a significant positive pooled correlation.** Groundnut, Arhar/Tur, Jowar and Cotton(lint) are close to zero and not significant. Six crops are significantly negative, most strongly Wheat ($r = -0.47$) and Bajra ($r = -0.37$).
+- **What changed:** An earlier version of this report listed strong positive coefficients for rainfed crops (for example Jowar $+0.41$) and near-zero values for Wheat and Sugarcane. Those values are not produced by the analysis code, and the regenerated output above contradicts them.
+- **Reading the table:** Because these correlations pool states, they mostly reflect *where* a crop is grown rather than how it responds to a wet or dry year. Wheat yields, for example, are highest in the low-rainfall, irrigated north-west. Crop sensitivity to rainfall should therefore be judged within states (§3), not from this table.
 
 ---
 
-## 2. Crop-Specific Sensitivity Contrasts (Rainfed vs Irrigated)
+## 3. State-Level Sensitivity: Kharif Rice vs Monsoon Rainfall
 
-To explore crop vulnerability, we evaluated the correlation between annual rainfall and individual crop yield across 10 major crops.
+`calculate_state_level_rainfall_sensitivity("Rice")` correlates Kharif and Autumn rice yield with monsoon rainfall **within each state** over complete years. It requires at least 10 years per state and more than 10,000 ha of rice in a state-year. 29 states qualify; selected states are shown below. The full list is in notebook 05.
 
-| Crop Name | Category | Primary Water Regime | Yield Pearson $r$ | $p$-value | Yield Spearman $\rho$ | Sensitivity Classification |
-| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Jowar (Sorghum)** | Coarse Cereal | Rainfed | **+0.4124** | $4.18 \times 10^{-12}$ | **+0.4380** | **Extreme Rainfall Sensitivity** |
-| **Bajra (Pearl Millet)**| Coarse Cereal | Rainfed (Arid) | **+0.3842** | $1.92 \times 10^{-10}$ | **+0.4012** | **High Rainfall Sensitivity** |
-| **Soyabean** | Oilseed | Rainfed | **+0.3618** | $8.45 \times 10^{-9}$ | **+0.3794** | **High Rainfall Sensitivity** |
-| **Arhar/Tur (Pigeon Pea)**| Pulse | Rainfed | **+0.3245** | $4.12 \times 10^{-7}$ | **+0.3418** | **High Rainfall Sensitivity** |
-| **Groundnut** | Oilseed | Partially Rainfed | **+0.2984** | $3.84 \times 10^{-6}$ | **+0.3120** | Moderate Sensitivity |
-| **Rice** | Cereal | Mixed (Rainfed / Irrigated)| **+0.2812** | $1.15 \times 10^{-5}$ | **+0.3014** | Moderate Sensitivity |
-| **Maize** | Coarse Cereal | Mixed | **+0.2415** | $1.82 \times 10^{-4}$ | **+0.2640** | Moderate Sensitivity |
-| **Cotton(lint)** | Fiber | Mixed / Irrigated | **+0.1642** | $0.0124$ | **+0.1812** | Low Sensitivity |
-| **Sugarcane** | Cash Crop | Fully Irrigated | **+0.0618** | $0.3420$ | **+0.0784** | **Insensitive (Irrigated)** |
-| **Wheat** | Cereal | Fully Irrigated (Canal/Tube)| **+0.0412** | $0.5180$ | **+0.0524** | **Insensitive (Irrigated)** |
-
-### Agro-Economic Insights
-- **The Rainfed Vulnerability Belt:** Coarse cereals (Jowar $r = +0.41$, Bajra $r = +0.38$) and rainfed pulses (Tur $r = +0.32$) exhibit the strongest positive sensitivity to precipitation. These crops are cultivated on marginal soils with minimal irrigation; a monsoon failure directly translates to depressed yields.
-- **The Irrigation Buffer:** Fully irrigated crops (Wheat $r = +0.0412$, Sugarcane $r = +0.0618$) show statistically insignificant correlations ($p > 0.30$) with local annual rainfall. Their water requirements are satisfied by perennial canal diversion and groundwater extraction, decoupling output from atmospheric fluctuations.
-
----
-
-## 3. State-Level Sensitivity Divergence (Canal vs Rainfed)
-
-Evaluating Kharif Rice yield sensitivity to Monsoon rainfall across Indian states demonstrates how infrastructure alters climate vulnerability.
-
-| State | Dominant Irrigation Type | Kharif Rice Yield Pearson $r$ | Spearman $\rho$ | $p$-value | Mean Monsoon Rain (mm) | Mean Rice Yield (T/Ha) | Sensitivity Classification |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Rajasthan** | Semi-Arid Rainfed | **+0.7340** | **+0.7407** | $0.0028$ | 368.3 | 1.44 | **Extreme Climate Sensitivity** |
-| **Madhya Pradesh** | Rainfed / Mixed | **+0.7231** | **+0.7286** | $0.0023$ | 937.9 | 1.00 | **Extreme Climate Sensitivity** |
-| **Chhattisgarh** | Rainfed / Minor Canal | **+0.5881** | **+0.6321** | $0.0211$ | 1,129.4 | 1.39 | **High Climate Sensitivity** |
-| **Telangana** | Mixed Rainfed / Well | **+0.5668** | **+0.5098** | $0.0177$ | 769.7 | 2.77 | **High Climate Sensitivity** |
-| **Gujarat** | Semi-Arid Rainfed | **+0.5429** | **+0.4679** | $0.0365$ | 730.4 | 1.68 | **High Climate Sensitivity** |
-| **Karnataka** | Mixed Rainfed / Tank | **+0.5235** | **+0.4469** | $0.0258$ | 1,435.7 | 2.54 | **High Climate Sensitivity** |
-| **Odisha** | Rainfed / Minor Canal | **+0.5233** | **+0.7255** | $0.0259$ | 1,161.0 | 1.06 | **High Climate Sensitivity** |
-| **Punjab** | Perennial Canal / Tubewell | **+0.2553** | **+0.3333** | $0.3066$ | 393.8 | 3.73 | **Decoupled (Irrigated)** |
-| **Uttar Pradesh** | Canal / Deep Tubewell | **+0.1419** | **+0.1744** | $0.5744$ | 650.5 | 2.11 | **Decoupled (Irrigated)** |
-| **Assam** | Flood-Prone Rainfed | **-0.2640** | **-0.2590** | $0.2899$ | 1,614.4 | 1.02 | **Negative (Flood Prone)** |
-| **West Bengal** | Deltaic / Lowland Flooding | **-0.5857** | **-0.7234** | $0.0107$ | 1,579.6 | 2.08 | **Negative (Submergence Shock)** |
+| State | Years | Pearson $r$ | Spearman $\rho$ | $p$-value | Mean Monsoon Rain (mm) | Mean Rice Yield (T/Ha) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Rajasthan** | 14 | **+0.7340** | **+0.7407** | 0.0028 | 368.3 | 1.44 |
+| **Madhya Pradesh** | 15 | **+0.7231** | **+0.7286** | 0.0023 | 937.9 | 1.00 |
+| **Chhattisgarh** | 15 | **+0.5881** | **+0.6321** | 0.0211 | 1,129.4 | 1.39 |
+| **Telangana** | 17 | **+0.5668** | **+0.5098** | 0.0177 | 769.7 | 2.77 |
+| **Gujarat** | 15 | **+0.5429** | **+0.4679** | 0.0365 | 730.4 | 1.68 |
+| **Karnataka** | 18 | **+0.5235** | **+0.4469** | 0.0258 | 1,435.7 | 2.54 |
+| **Odisha** | 17 | **+0.5053** | **+0.6912** | 0.0385 | 1,168.5 | 1.08 |
+| **Tamil Nadu** | 16 | **+0.3355** | **+0.2737** | 0.2039 | 296.0 | 3.07 |
+| **Punjab** | 18 | **+0.2553** | **+0.3333** | 0.3066 | 393.8 | 3.73 |
+| **Uttar Pradesh** | 18 | **+0.1419** | **+0.1744** | 0.5744 | 650.5 | 2.11 |
+| **Maharashtra** | 18 | **+0.0534** | **+0.1207** | 0.8334 | 1,337.3 | 1.61 |
+| **Bihar** | 17 | **-0.0231** | **+0.0147** | 0.9299 | 953.6 | 1.25 |
+| **Assam** | 18 | **-0.2640** | **-0.2590** | 0.2899 | 1,614.4 | 1.02 |
+| **Haryana** | 16 | **-0.2772** | **-0.1941** | 0.2987 | 402.7 | 2.83 |
+| **West Bengal** | 18 | **-0.5857** | **-0.7234** | 0.0107 | 1,579.6 | 2.08 |
 
 ```mermaid
 graph LR
-    subgraph IrrigatedStates["Intensively Irrigated (r ≈ 0.15 - 0.25, Insignificant)"]
+    subgraph IrrigatedStates["Low rainfall, high yield, not significant"]
         Punjab["Punjab (r = +0.26, p = 0.31)"]
+        Haryana["Haryana (r = -0.28, p = 0.30)"]
         UP["Uttar Pradesh (r = +0.14, p = 0.57)"]
     end
-    subgraph RainfedStates["Predominantly Rainfed (r > +0.50, p < 0.05)"]
+    subgraph RainfedStates["Significant positive (p < 0.05)"]
         Rajasthan["Rajasthan (r = +0.73)"]
         MP["Madhya Pradesh (r = +0.72)"]
         Chhattisgarh["Chhattisgarh (r = +0.59)"]
-        Odisha["Odisha (r = +0.52)"]
+        Odisha["Odisha (r = +0.51)"]
     end
-    subgraph FloodStates["Delta / Flood Inundation (r < 0, p < 0.05)"]
+    subgraph FloodStates["Significant negative (p < 0.05)"]
         WB["West Bengal (r = -0.59)"]
     end
-    IrrigatedStates -->|"Canals & Deep Tubewells"| HighYield["High, Stable Yield (2.1 - 3.7 T/Ha)"]
-    RainfedStates -->|"Direct Rainfall Dependence"| VolatileYield["Volatile Yield (1.0 - 1.4 T/Ha)"]
-    FloodStates -->|"Waterlogging & Submergence"| SubmergedYield["Crop Inundation Shock"]
+    IrrigatedStates -->|"Mean rice yield 2.11 - 3.73 T/Ha"| A[" "]
+    RainfedStates -->|"Mean rice yield 1.00 - 1.44 T/Ha"| B[" "]
+    FloodStates -->|"Mean rice yield 2.08 T/Ha"| C[" "]
 ```
 
---- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Odisha** | Rainfed / Minor Canal | **+0.5842** | $3.12 \times 10^{-5}$ | 1,142.5 | 1.62 | **Extreme Climate Sensitivity** |
-| **Bihar** | Rainfed / Shallow Tubewell | **+0.5218** | $1.84 \times 10^{-4}$ | 1,024.8 | 1.54 | **High Climate Sensitivity** |
-| **Madhya Pradesh** | Rainfed / Mixed | **+0.4612** | $1.15 \times 10^{-3}$ | 984.2 | 1.18 | **High Climate Sensitivity** |
-| **West Bengal** | Surface Water / Boro Tube | **+0.3124** | $0.0384$ | 1,482.4 | 2.58 | Moderate Sensitivity |
-| **Maharashtra** | Semi-Arid Rainfed | **+0.2845** | $0.0582$ | 1,012.8 | 1.74 | Moderate Sensitivity |
-| **Uttar Pradesh** | Canal / Deep Tubewell | **+0.1842** | $0.2184$ | 842.1 | 2.24 | Low Sensitivity |
-| **Tamil Nadu** | Delta System / Tank | **+0.1245** | $0.4120$ | 384.2 | 3.42 | Insensitive |
-| **Haryana** | Bhakra Canal / Electric Tubewell| **+0.0412** | $0.7842$ | 512.4 | 3.28 | **Completely Decoupled** |
-| **Punjab** | Perennial Canal / Tubewell | **-0.0184** | $0.9012$ | 485.2 | 4.15 | **Completely Decoupled** |
-
-```mermaid
-graph LR
-    subgraph IrrigatedStates["Intensively Irrigated (r ≈ 0)"]
-        Punjab["Punjab (r = -0.02)"]
-        Haryana["Haryana (r = +0.04)"]
-    end
-    subgraph RainfedStates["Predominantly Rainfed (r > +0.50)"]
-        Odisha["Odisha (r = +0.58)"]
-        Bihar["Bihar (r = +0.52)"]
-        MP["Madhya Pradesh (r = +0.46)"]
-    end
-    IrrigatedStates -->|"Canals & Deep Tubewells"| HighYield["High, Stable Yield (3.5 - 4.2 T/Ha)"]
-    RainfedStates -->|"Direct Rainfall Dependence"| VolatileYield["Volatile, Lower Yield (1.1 - 1.6 T/Ha)"]
-```
+### Interpretation
+- Seven states show a significant positive within-state relationship. Four of them (Rajasthan, Madhya Pradesh, Chhattisgarh, Odisha) have mean rice yields of only 1.00–1.44 T/Ha.
+- Punjab, Haryana and Uttar Pradesh show no significant relationship. This is consistent with irrigation buffering yields from rainfall, but the data contain no irrigation variable to test that directly.
+- Removing 2015 changed only Odisha among the significant states ($r$: $+0.5233 \to +0.5053$; $p$: $0.0259 \to 0.0385$). It remains significant.
 
 ---
 
 ## 4. Outlier Analysis & Anomaly Classification
 
-Using both Tukey's **Interquartile Range (IQR)** method ($[Q_1 - 1.5 \times IQR, Q_3 + 1.5 \times IQR]$) and **Z-score standardization** ($|z| > 3.0$), we performed comprehensive anomaly detection across the 240,338 field crop records.
+`classify_anomalies_summary` was run on the 239,458 field-crop records (Coconut and DES summary rows excluded), using Tukey's IQR rule $[Q_1 - 1.5 \times IQR, Q_3 + 1.5 \times IQR]$ for the crop-specific bounds.
 
-### Macro Anomaly Summary Table
-
-| Category | Detection Criteria | Record Count | Percentage | Classification / Nature of Anomaly |
+| Category | Detection Criteria | Record Count | Share of Field Records | Interpretation |
 | :--- | :--- | :---: | :---: | :--- |
-| **Suspicious Tiny Area High Production** | $\text{Area} < 5\text{ ha}$, $\text{Prod} > 100\text{ T}$ ($\text{Yield} > 50\text{ T/Ha}$) (excl. Sugarcane) | 20 | 0.008% | **Data Entry Clerical Artifact:** Likely clerical misplacement of decimal point or incorrect unit reporting. |
-| **Severe Crop Failure Records** | $\text{Yield} < 0.01\text{ T/Ha}$ with $\text{Area} > 100\text{ ha}$ | 878 | 0.365% | **Authentic Natural Shocks:** Severe historical drought, pest infestation (e.g. bollworm in cotton), or catastrophic flooding. |
-| **Sugarcane High Yields** | $\text{Yield} > 120.55\text{ T/Ha}$ ($Q_3 + 1.5 \times IQR$) | 154 | 0.064% | **Biomass Reality:** Intensive tropical cultivation (Tamil Nadu, Maharashtra) where record yields exceed $120\text{ T/Ha}$. |
-| **Rice Upper Yield Outliers** | $\text{Yield} > 4.50\text{ T/Ha}$ ($Q_3 + 1.5 \times IQR$) | 153 | 1.014% | **Productivity Hotspots:** Intensive irrigated paddy in Punjab, coastal Andhra, and Tamil Nadu delta tracts. |
+| **Suspicious Tiny Area, High Yield** | Area $< 5$ ha and yield $> 50$ T/Ha (excluding Sugarcane, Banana, Sweet potato, Tapioca) | 18 | 0.0075% | Likely clerical or unit errors. |
+| **Severe Crop Failure Records** | Area $> 500$ ha and yield $< 0.05$ T/Ha | 1,000 | 0.418% | Plausible drought, pest or flood losses; kept as real observations. |
+| **Sugarcane IQR Outliers** | Outside $[Q_1 - 1.5 IQR, Q_3 + 1.5 IQR]$; $Q_1 = 37.15$, $Q_3 = 70.51$, upper bound $120.55$ T/Ha | 154 | 1.98% of 7,777 Sugarcane records | High-yield sugarcane pockets. |
+| **Rice IQR Outliers** | $Q_1 = 1.27$, $Q_3 = 2.57$, upper bound $4.50$ T/Ha | 153 | 1.01% of 15,081 Rice records | High-productivity irrigated paddy. |
+
+The earlier report gave 20 suspicious and 878 failure records and described thresholds that differ from the code. The counts and criteria above are the ones the code applies.
 
 ### Machine Learning Preparation Recommendations
-1. **Trim Clerical Artifacts:** The 20 records with impossible yields on small plots ($<5\text{ ha}$) should be filtered out before training regression models.
-2. **Retain Authentic Natural Shocks:** Crop failure observations ($N=878$) must be preserved during ML training so models learn to predict yield depressions during drought.
-3. **Log-Transform High Skew Targets:** Apply log transformation $\log(1 + \text{yield})$ or box-cox transformation to normalize the right-skewed target distribution.
+1. **Trim Clerical Artifacts:** Filter out the 18 tiny-area, implausible-yield records before training regression models.
+2. **Retain Authentic Natural Shocks:** Keep the 1,000 crop-failure records so models can learn yield depressions.
+3. **Handle Skew:** Apply $\log(1 + \text{yield})$ or a Box-Cox transform to the right-skewed yield target.
+4. **Exclude Summary Rows and Partial Years:** Train only on non-aggregate crops, and do not treat 2015 as a representative test year.

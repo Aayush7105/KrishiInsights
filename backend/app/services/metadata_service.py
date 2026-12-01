@@ -33,7 +33,7 @@ def get_metadata_filters(db: Session, state_id: Optional[int] = None) -> Metadat
     districts = db.execute(district_stmt).all()
 
     crops = db.execute(
-        select(Crop.id, Crop.crop_name, Crop.crop_category).order_by(Crop.crop_name.asc())
+        select(Crop.id, Crop.crop_name, Crop.crop_category, Crop.is_aggregate).order_by(Crop.crop_name.asc())
     ).all()
 
     seasons = db.execute(
@@ -74,7 +74,12 @@ def get_metadata_filters(db: Session, state_id: Optional[int] = None) -> Metadat
             for d in districts
         ],
         crops=[
-            CropOption(id=int(c.id), name=str(c.crop_name), category=to_native(c.crop_category))
+            CropOption(
+                id=int(c.id),
+                name=str(c.crop_name),
+                category=to_native(c.crop_category),
+                is_aggregate=bool(c.is_aggregate),
+            )
             for c in crops
         ],
         seasons=[str(season) for season in seasons],
@@ -100,5 +105,9 @@ def get_metadata_filters(db: Session, state_id: Optional[int] = None) -> Metadat
             "no district-level rainfall measurements exist in this dataset.",
             "Coconut production is measured in number of nuts, not tonnes, and is excluded from "
             "field-crop rankings and aggregate field-crop yield.",
+            "Cotton (lint), jute, mesta and sannhemp are reported by DES in bales and converted to "
+            "tonnes during preprocessing (170 kg per cotton bale, 180 kg per jute, mesta or sannhemp bale).",
+            "Crops flagged is_aggregate (Total foodgrain, Pulses total, Oilseeds total) are DES summary "
+            "rows; they are excluded from cross-crop totals and only appear when selected directly.",
         ],
     )

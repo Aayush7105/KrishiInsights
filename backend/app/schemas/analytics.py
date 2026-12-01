@@ -22,6 +22,14 @@ class DatasetCoverage(BaseModel):
     crop_count: int
     season_count: int
     available_years: List[int]
+    partial_years: List[int] = Field(
+        default_factory=list,
+        description="Harvest years with under half the median records per year; trend statistics skip them.",
+    )
+    aggregate_crop_records: int = Field(
+        0,
+        description="Records of DES summary crops (is_aggregate) left out of every total above.",
+    )
 
 
 class DescriptiveStats(BaseModel):
@@ -161,6 +169,7 @@ class CropAnnualPoint(BaseModel):
 
 
 class CropStateShare(BaseModel):
+    state_id: int
     state_name: str
     total_production: Optional[float] = None
     total_area: Optional[float] = None
@@ -169,7 +178,9 @@ class CropStateShare(BaseModel):
 
 
 class CropDistrictShare(BaseModel):
+    state_id: int
     state_name: str
+    district_id: int
     district_name: str
     total_production: Optional[float] = None
     total_area: Optional[float] = None
@@ -316,6 +327,7 @@ class DistrictListResponse(BaseModel):
 
 class DiversityItem(BaseModel):
     rank: int
+    state_id: int
     state_name: str
     crop_richness: int
     shannon_diversity_index: float
@@ -429,6 +441,7 @@ class CropCorrelationItem(BaseModel):
 
 
 class StateSensitivityItem(BaseModel):
+    state_id: int
     state_name: str
     crop: str
     years_analyzed: int
@@ -442,6 +455,7 @@ class StateSensitivityItem(BaseModel):
 class RainfallCorrelationsResponse(BaseModel):
     scope: str
     analysis_window: str
+    excluded_partial_years: List[int] = Field(default_factory=list)
     seasonal: Optional[List[SeasonalCorrelationItem]] = None
     crop: Optional[List[CropCorrelationItem]] = None
     state: Optional[List[StateSensitivityItem]] = None

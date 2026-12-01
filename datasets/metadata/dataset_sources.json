@@ -12,7 +12,7 @@
     "license": "Government Open Data License - India (GODL-India) / NDSAP",
     "units": {
       "Area": "Hectares",
-      "Production": "Metric Tonnes (except Coconut which is Number of Nuts)",
+      "Production": "Metric Tonnes, except Coconut (Number of Nuts), Cotton(lint) (bales of 170 kg) and Jute, Mesta, Jute & mesta, Sannhamp (bales of 180 kg). Bales are converted to tonnes in datasets/processed; Source_Production_Unit keeps the published unit.",
       "Yield": "Calculated (Tonnes/Hectare for field crops; Nuts/Hectare for Coconut)"
     },
     "status": "Acquired and Profiled"

@@ -178,7 +178,7 @@ def get_state_rainfall_profile(state_name: str) -> Dict[str, Any]:
         "source_id": "IMD",
         "mean_annual_mm": round(float(mean_ann), 2),
         "std_annual_mm": round(float(std_ann), 2),
-        "cv_pct": round(float((std_ann / mean_ann) * 100), 2) if mean_ann > 0 else 0.0,
+        "cv_pct": round(float((std_ann / mean_ann) * 100), 2) if mean_ann > 0 else None,
         "min_year": int(df.loc[df["annual_rainfall_mm"].idxmin()]["year"]),
         "min_rainfall": float(df["annual_rainfall_mm"].min()),
         "max_year": int(df.loc[df["annual_rainfall_mm"].idxmax()]["year"]),

@@ -568,3 +568,279 @@ Execute Stage 3 strictly per `AGENTS.md` and the Stage 3 Specification:
 * Await user review and approval of Stage 5.
 * Then proceed to **Stage 6 — Frontend Architecture and Core Dashboard**, consuming `/api/v1`
   through the documented schemas, with dashboard-level caching for `/analytics/overview`.
+
+---
+
+## Stage 5 Fix — Zero and Undefined Denominators (December 1, 2026)
+
+### What happened
+`GET /api/v1/analytics/crops/{crop_id}/performance` returned 500 for 19 of 124 crops. Each of these crops has records whose production is 0 everywhere, so the top-states query computed `SUM(production) * 100.0 / (SELECT SUM(production) ...)` with a zero denominator, and PostgreSQL raised `division by zero`. A fuzz of the live API also found 162 more 500s in `rainfall/correlations` (`scope=crop` and `scope=state`): when no crop or state met the minimum sample size, `pd.DataFrame([])` had no `yield_pearson_r` column to sort by.
+
+### Decisions
+- **Undefined is `null`, not 0.** A share of a zero total, or a coefficient of variation with zero mean, has no value. Returning 0 would tell the user something false. SQL uses `NULLIF(denominator, 0)`; pandas uses `NaN`, which the serializer turns into `null`.
+- **Zero-variance correlations are omitted**, like pairs that fail the minimum-sample rule. Pearson's r is undefined when one series is constant, and the correlation fields are non-nullable floats, so omitting them keeps the response schema unchanged.
+- **Empty correlation results keep their columns**, so sorting and filtering work and the API returns an empty list.
+- **Null yields sort last** in SQL orderings, matching the pandas `na_position="last"` already used by the state leaderboard.
+
+### Files modified
+- `ml/src/analytics/crop_analysis.py`: `NULLIF` on the national-share denominator; CV is `NaN` when mean production is 0; `NULLS LAST` on the yield ranking.
+- `ml/src/analytics/correlation_analysis.py`: column-stable result frames; skips `NaN` correlations.
+- `ml/src/analytics/rainfall_analysis.py`: state rainfall `cv_pct` is `None` when the mean is 0.
+- `backend/app/services/analytics_service.py`: district ordering uses `nulls_last()`.
+- `backend/tests/test_zero_denominators.py` (new) and `pytest.ini` (new).
+
+### Verification
+- `.venv/bin/python -m pytest backend/tests ml/tests -q` → 72 passed.
+- Live fuzz of 7,281 requests across every endpoint and realistic filter combination: before 2xx=7,053 / 4xx=9 / 5xx=219; after 2xx=7,272 / 4xx=9 / 5xx=0. All 4xx responses are deliberate invalid inputs (unknown ids, reversed year range, conflicting year filters, unknown crop names, invalid enum).
+
+---
+
+## Stage 5 Fix — Data Correctness: Units, Summary Crops, Partial Year (December 1, 2026)
+
+### What happened
+A review of the API output against official statistics found three errors an examiner could spot.
+
+1. **Fibre crops in bales.** In 2010 the dataset gives Cotton(lint) 2.73 crore "tonnes" on 1.09 crore ha. The official 2010-11 figure is about 330 lakh *bales* of 170 kg (5.6 Mt), and 27 Mt of lint would exceed world output. Jute gave 1.0 crore "tonnes" on 7.7 lakh ha, a yield of 13 t/ha; the official figure is about 100 lakh bales of 180 kg. DES publishes cotton lint in bales of 170 kg and jute, mesta and sannhemp in bales of 180 kg, and the raw CSV does not say so.
+2. **Summary crops.** `Total foodgrain`, `Pulses total` and `Oilseeds total` are totals, not crops (880 records in 6-9 states), and they do not even match the crops they claim to sum: in one district-season, Total foodgrain was 1,836 t against 194,500 t of cereals and pulses. Summing them with real crops counted the same grain twice.
+3. **Partial 2015.** 2015 has 561 records, about 4% of a normal year. Rice's "minimum production year" was 2015 and its CV was 25.69%, both artefacts of missing reports rather than a bad harvest.
+
+### Decisions
+- **Fix units where the data enters the project.** The conversion lives in `scripts/preprocess_data.py` (`BALE_WEIGHT_KG`), so the database, the API and any notebook reading `datasets/processed/` all see tonnes. Raw files stay untouched (AGENTS.md rule 3), and `Source_Production_Unit` records the published unit so every value can be traced back.
+- **Check each crop before converting.** Per-state yields were compared with known Indian norms. Kapas (seed cotton, 12 records in the North East) yields about 0.96 per ha, plausible in tonnes but impossible in bales, so it is not converted. Sannhemp is mixed: West Bengal and Odisha only make sense as bales, while Uttar Pradesh and Rajasthan look like tonnes. The DES convention (bales) is applied and the inconsistency is documented in `datasets/README.md`.
+- **Screen anomalies before converting.** The existing ">200 per hectare" screen runs on the published values. Running it after conversion would let three impossible cotton records (234-300 bales/ha) back in.
+- **A database flag, not a list of names in every query.** `crops.is_aggregate` (Alembic migration `002`) is set by ingestion from `AGGREGATE_CROP_NAMES`. Analytics SQL uses one fragment, `NON_AGGREGATE_CROP_FILTER`, from `ml/src/analytics/data_scope.py`. A summary crop is still returned when the user selects it directly, because then nothing is double-counted.
+- **Derive partial years from the data.** `get_year_coverage()` marks a year partial when it has fewer than half the median records per year. This replaces the hardcoded `PARTIAL_REPORTING_YEARS = (2015,)` and keeps working if a future release fills in 2015. All-records totals keep 2015 and say so through `partial_years`.
+- **Upsert on re-ingestion.** `ON CONFLICT DO NOTHING` silently kept the old bale values. The ingestion now uses `ON CONFLICT DO UPDATE` for area, production, yield and units, so corrected processed data reaches the database.
+- **Additive API changes only.** The frontend resolved states and districts by name. Ids were added next to names; no field was renamed or removed.
+
+### Files modified
+- `scripts/preprocess_data.py`: bale conversion, `Source_Production_Unit`.
+- `datasets/processed/*.csv` (regenerated), `datasets/README.md`, `datasets/metadata/dataset_sources.json`.
+- `backend/app/models/agriculture.py`, `database/migrations/versions/002_crop_is_aggregate.py` (new): `crops.is_aggregate`.
+- `backend/app/services/ingestion_service.py`: sets `is_aggregate`; upserts records.
+- `ml/src/analytics/data_scope.py` (new), `agricultural_eda.py`, `crop_analysis.py`, `regional_analysis.py`, `correlation_analysis.py`: summary-crop exclusion, complete-year statistics, ids.
+- `backend/app/services/analytics_service.py`, `metadata_service.py`, `backend/app/schemas/{analytics,common,metadata}.py`: new fields, dynamic partial-year note and correlation window.
+- `backend/tests/test_data_correctness.py` (new); count assertions updated in `test_stage5_api.py` and `ml/tests/test_analytics.py`; `test_zero_denominators.py` fixture gains `state_id`.
+- `docs/API_DOCUMENTATION.md`, `docs/ARCHITECTURE.md`, `README.md`, `CHANGELOG.md`.
+- `frontend/src/lib/api/schema.d.ts` regenerated with `npm run gen:api`.
+
+### Commands run
+```bash
+.venv/bin/python scripts/preprocess_data.py        # 242,296 records; 9,760 fibre records converted
+.venv/bin/alembic upgrade head                     # 001 -> 002_crop_is_aggregate
+.venv/bin/python scripts/run_ingestion.py --full   # 242,296 records upserted, 0 skipped
+.venv/bin/python scripts/run_ingestion.py --verify # 0 orphans, 0 invalid rows
+.venv/bin/python -m pytest backend/tests ml/tests -q
+cd frontend && npm run gen:api && npx tsc --noEmit
+```
+
+### Verification
+| Check | Before | After |
+| :--- | ---: | ---: |
+| Cotton(lint) 2010 production / yield | 27,317,346 "t" / 2.50 | 4,643,949 t / 0.42 t/ha |
+| Jute 2010 production / yield | 10,007,968 "t" / 13.01 | 1,801,434 t / 2.34 t/ha |
+| National field-crop production | 10,866,446,416 t | 10,357,696,686 t |
+| National aggregate yield | 3.7211 t/ha | 3.6771 t/ha |
+| Rice production CV / minimum year | 25.69% / 2015 | 12.08% / 1997 |
+| Correlation window | 1997-2015 | 1997-2014 |
+
+- `pytest backend/tests ml/tests -q` → 92 passed (72 before plus 20 new).
+- Live API fuzz, 7,281 requests: 2xx 7,272, 4xx 9 (all deliberate invalid inputs), 5xx 0.
+
+### Known limitations and next steps
+- Sannhemp units differ between states (see `datasets/README.md`); per-state sannhemp yields are unreliable.
+- Coconut also mixes units: Karnataka reports about 8 "nuts" per hectare, which looks like tonnes. Coconut is kept separate from field crops, so field totals are unaffected, but Karnataka coconut figures should not be compared with other states. Not fixed here because there is no documented conversion factor.
+- The Stage 4 reports (`docs/AGRICULTURAL_ANALYSIS.md`, `docs/EDA_REPORT.md`, `docs/STATISTICAL_FINDINGS.md`, `docs/RAINFALL_AGRICULTURE_RELATIONSHIP.md`, `docs/STAGE_4_VERIFICATION_REPORT.md`, `docs/DATA_INGESTION_REPORT.md`, `ml/README.md`) and the figures in `ml/reports/figures/` were produced from the old data and still quote the old totals, cotton and jute values, and 1997-2015 correlation windows. They need regenerating from the notebooks; `scripts/sync_report_statistics.py` only pasted fixed text and could not do it. (Both were done later the same day: reports regenerated from the notebooks, and the script removed.)
+
+---
+
+## Stages 6–8 — Frontend: Dashboard, Explorer, Crop, Regional and Rainfall Pages (December 1, 2026)
+
+### 1. Objective
+Build the web interface on top of the Stage 5 API: the app shell and dashboard (Stage 6), the Data
+Explorer, Crop Analysis and Regional Comparison pages (Stage 7), and the Rainfall Analysis page
+(Stage 8). Every number on screen comes from the API, carries its unit, and follows the
+data-honesty rules already enforced by the backend. ML, prediction and reports (Stages 9–11) are
+out of scope; the sidebar shows them as "Planned".
+
+### 2. Environment
+* **Machine:** macOS, no Docker. PostgreSQL 17 from Homebrew (`postgresql@17`, run with
+  `brew services`), same database name, user and port as the Docker setup, so `.env` did not change.
+* **Python:** Homebrew `python@3.12` with a project `.venv` (Python 3.12.16).
+* **Node:** v25.9.0. Frontend on Next.js 16.4.6, React 19.3, TypeScript 5, Tailwind CSS 4.3.
+
+### 3. Files Created (`frontend/`)
+| Group | Files | Purpose |
+| :--- | :--- | :--- |
+| Config | `postcss.config.mjs`, `components.json` | Tailwind 4 PostCSS plugin; shadcn settings (`radix-nova`, `neutral`, Hugeicons) |
+| Routes | `src/app/(app)/layout.tsx`, `page.tsx`, `explorer/`, `crops/`, `regions/`, `rainfall/`, `loading.tsx`, `error.tsx` | Sidebar shell and the five pages |
+| API layer | `src/lib/api/schema.d.ts` (generated), `types.ts`, `client.ts`, `endpoints.ts`, `errors.ts`, `index.ts` | Typed, server-only access to every endpoint |
+| Helpers | `src/lib/format.ts`, `measures.ts`, `search-params.ts`, `filter-options.ts`, `years.ts`, `utils.ts` | Number and unit formatting, URL parsing, filter options |
+| Hooks | `src/hooks/use-query-params.ts`, `use-mobile.ts` | URL updates from client filters; sidebar mobile breakpoint |
+| Layout | `src/components/layout/` | Sidebar, header, nav config, theme provider and toggle |
+| Shared | `src/components/shared/` | KPI card, chart card, filters, metric toggle, sortable head, pagination, empty/error states, source notes |
+| Pages | `src/components/{dashboard,explorer,crops,regions,rainfall}/` | Page sections and Recharts charts |
+| shadcn | `src/components/ui/` | Generated components (sidebar, card, table, chart, select, command, ...) |
+
+### 4. Files Modified
+| File | Change |
+| :--- | :--- |
+| `frontend/package.json`, `package-lock.json` | New dependencies and the `gen:api` / `typecheck` scripts; `lint` now runs `eslint .` |
+| `frontend/src/app/layout.tsx` | Geist fonts, `ThemeProvider`, `TooltipProvider`, title template |
+| `frontend/src/app/globals.css` | Tailwind 4 + shadcn theme tokens for light and dark, chart colour roles |
+| `frontend/next.config.ts` | `turbopack.root` set to `frontend/` |
+| `frontend/src/app/page.tsx` | Deleted (Stage 1 placeholder); `/` is now `(app)/page.tsx` |
+| `frontend/README.md` | Frontend conventions and the page pattern |
+| `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md` | Stages 6–8 documented |
+
+### 5. Key Technical Decisions & Rationales (Student Developer Notes)
+1. **Server components fetch, client components draw.** Each page is an async server component. It
+   reads `searchParams`, calls the API with `Promise.all`, and passes plain data to small
+   `"use client"` chart components. The browser never calls FastAPI: the API address stays on the
+   server (`API_URL`), the browser needs no CORS access to the API, and the HTML arrives with the
+   data already in it. `import "server-only"` in the API client makes the build fail if a client
+   component imports it by mistake.
+2. **Filters live in the URL.** Every filter, sort order, page number and metric toggle is a query
+   parameter (`?state_id=12&crop_id=96&page=2`). Changing a filter calls `router.replace`, and the
+   server component re-renders with the new data. This gives one source of truth, working
+   back/forward buttons, and links that reproduce exactly the same view, which is useful in a demo.
+   URL keys use the backend's own parameter names, so parsed values pass straight to the API.
+3. **Types generated from OpenAPI.** `npm run gen:api` runs `openapi-typescript` against
+   `/openapi.json` and writes `schema.d.ts`. `types.ts` derives each endpoint's query and response
+   types from it. If the backend renames or removes a field, `tsc` fails on every component that
+   uses it. Hand-written types would drift silently.
+4. **shadcn/ui as the design system.** shadcn copies component source into `src/components/ui/`,
+   so the project owns the code. The components are built on Radix (keyboard and screen-reader
+   support), share one set of theme tokens for light and dark mode, and include a `chart` wrapper
+   for Recharts that maps series to theme colours. Page code composes them instead of styling from
+   scratch. Hugeicons is the single icon set (`components.json` sets `iconLibrary: "hugeicons"`).
+5. **2015 is left out of trends.** 2015 has 561 field-crop records against 10,000–17,000 in a
+   complete year. Drawn as a point, it looks like a 98% collapse in production that never
+   happened. The API flags it (`is_partial_year`, `partial_years`); trend charts, growth figures and
+   the crop comparison drop it and say so in a note, and the explorer's default year range ends at
+   2014.
+6. **Coconut is kept separate.** Coconut production is counted in nuts, field crops in tonnes. Adding
+   nuts to tonnes gives a meaningless total, and coconut's nuts/ha yield would dwarf every t/ha
+   yield in a ranking. The dashboard shows coconut in its own line, crop rankings and the crop
+   comparison leave it out, and its unit is printed wherever it appears.
+7. **Summary rows are excluded.** `Total foodgrain`, `Pulses total` and `Oilseeds total` are DES
+   totals of other crops. Counting them next to rice and wheat counts the same grain twice. The API
+   excludes them from cross-crop aggregates; the explorer still lists them, marked "aggregate".
+8. **One failing endpoint does not blank a page.** The Regional and Rainfall pages use
+   `Promise.allSettled`, and each section shows its own error card. A route-level `error.tsx` catches
+   anything else and shows an error card with a "Try again" button. If the backend is down, the
+   client turns the network failure into a readable message ("Could not reach the KrishiInsights
+   API ... Check that the backend is running").
+9. **Indian formatting with explicit units.** Numbers use `Intl.NumberFormat("en-IN")`, and large
+   values use lakh and crore ("12.3 L", "9.00 Cr"). Every value is printed with its unit (t, ha,
+   t/ha, nuts, nuts/ha, mm), and every chart has a source note naming DES or IMD.
+
+### 6. Commands Run & Results
+| Check | Command | Result | Status |
+| :--- | :--- | :--- | :--- |
+| API types | `cd frontend && npm run gen:api` | `schema.d.ts` regenerated from the running API | **PASSED** |
+| Backend + analytics tests | `.venv/bin/python -m pytest backend/tests ml/tests -q` | 92 passed, 1 deprecation warning (starlette test client) | **PASSED** |
+| Type check | `cd frontend && npx tsc --noEmit` | 0 errors | **PASSED** |
+| Lint | `cd frontend && npx eslint .` | 0 problems | **PASSED** |
+| Manual UI check | `npm run dev`, each page in the browser | Each page checked by screenshot at desktop and mobile widths, in light and dark themes | **PASSED** |
+
+`npm run build` (production build) was not part of this session's checks.
+
+### 7. Known Limitations
+1. Yield Prediction, Model Performance and Reports are not built. They appear in the sidebar as
+   disabled "Planned" items.
+2. The explorer's CSV download covers the current page (25 rows), not the whole filtered result.
+3. There are no automated frontend tests. The frontend is verified by type check, lint and manual
+   screenshots.
+4. API responses are cached for one hour by Next.js (`next.revalidate`). Numbers changed by a
+   re-ingestion can take that long to appear.
+5. The All-India rainfall line is a simple average of state series, not IMD's official
+   area-weighted figure. The page says so. Rainfall is subdivision-mapped and state-level only.
+6. `.env.example` still lists `NEXT_PUBLIC_API_URL`; the frontend reads `API_URL` (default
+   `http://localhost:8000`).
+7. Data caveats from the backend session still apply: sannhemp units differ between states, and
+   Karnataka coconut figures look like tonnes.
+
+### 8. Immediate Next Steps
+* User review of Stages 6–8 before the 5 December demo.
+* **Stage 9 — ML model development:** train Linear Regression and Random Forest (Decision Tree
+  baseline) on features known at planting time, never `Production`; chronological holdout (train on
+  earlier years, test on later complete years, leaving out partial 2015); report MAE, RMSE and R² in
+  t/ha; save each estimator with its transformers using `joblib`.
+
+---
+
+## Stage 11 (Partial) — Reports, Chart Palette and Sidebar (December 1, 2026)
+
+### 1. Objective
+Add downloadable reports (the reports part of Stage 11), give the charts one consistent colour
+palette, and make the sidebar show the project scope honestly. Stages 9–10 (ML model and
+prediction) are intentionally not implemented: the scope for the 5 December presentation is the
+analytics platform plus reports, about 35–40% of the full plan.
+
+### 2. Files Created
+| File | Purpose |
+| :--- | :--- |
+| `backend/app/api/routes/reports.py` | `GET /api/v1/reports/summary.pdf` and `GET /api/v1/reports/records.csv` |
+| `backend/app/services/report_service.py` | Filter resolution, report data, file names, CSV streaming |
+| `backend/app/services/report_pdf.py` | ReportLab layout: tables, stat tiles, Matplotlib trend chart, page footer |
+| `backend/tests/test_reports.py` | Report endpoint tests |
+| `frontend/src/app/(app)/reports/page.tsx` | Reports page: filters, contents preview, download cards |
+| `frontend/src/app/api/reports/summary/route.ts`, `records/route.ts` | Route handlers that proxy the downloads |
+| `frontend/src/lib/api/reports.ts` | `proxyReport` and the allowed query parameters per report |
+| `frontend/src/components/reports/` | Filters, download button, report cards, contents preview |
+
+### 3. Files Modified
+| File | Change |
+| :--- | :--- |
+| `backend/app/main.py` | Reports router registered |
+| `backend/requirements.txt` | `reportlab`, `matplotlib` |
+| `frontend/src/app/globals.css` | Chart palette tokens for light and dark |
+| `frontend/src/components/layout/nav.ts`, `app-sidebar.tsx` | Analytics / Export / Machine Learning groups; active item keeps its font weight |
+| Chart components | Use the palette tokens |
+| `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md` | Updated |
+
+### 4. Key Technical Decisions & Rationales (Student Developer Notes)
+1. **The PDF is built on the server.** ReportLab produces the A4 file in the backend, using the same
+   services as the analytics API, so the numbers in the PDF match the pages. The trend chart is drawn
+   with Matplotlib and embedded as an image.
+2. **The CSV is streamed.** The full filtered set can be large, so the backend reads it page by
+   page through the existing records service and yields CSV chunks instead of building the whole file
+   in memory. Each row carries its units, and the explorer's validation runs before streaming starts,
+   so a bad filter returns a normal error response rather than a broken file.
+3. **Downloads go through Next.js route handlers.** The browser requests `/api/reports/...` on the
+   Next.js server, which forwards only the allowed parameters to FastAPI and passes the file back. The
+   API address stays on the server, as for the pages.
+4. **Report endpoints are not in the OpenAPI schema.** They return files, and the generated
+   TypeScript client expects JSON responses.
+5. **One chart palette.** Categorical colours (green, blue, amber, violet, coral) and three semantic
+   roles are defined once per theme in `globals.css`: `--chart-positive` / `--chart-negative` for
+   signed values such as correlations, and `--chart-rain` (blue) for rainfall above the long-period
+   average with `--chart-negative` (red) for deficit. Components refer to the tokens, never to raw
+   colours.
+6. **The sidebar shows what exists.** Yield Prediction and Model Performance stay in the sidebar as
+   disabled "Planned" items so the full plan is visible, but they have no routes.
+
+### 5. Commands Run & Results
+| Check | Command | Result | Status |
+| :--- | :--- | :--- | :--- |
+| Backend + analytics tests | `.venv/bin/python -m pytest backend/tests ml/tests -q` | 105 passed | **PASSED** |
+| Type check | `cd frontend && npx tsc --noEmit` | clean | **PASSED** |
+| Lint | `cd frontend && npx eslint .` | clean | **PASSED** |
+| Production build | `cd frontend && npx next build` | success; routes `/`, `/explorer`, `/crops`, `/regions`, `/rainfall`, `/reports`, `/api/reports/summary`, `/api/reports/records` | **PASSED** |
+
+### 6. Known Limitations
+1. Stages 9 and 10 are not implemented: there is no trained model, no prediction endpoint and no
+   Yield Prediction or Model Performance page. `ml/artifacts/` is empty and the `prediction_records`
+   table is unused.
+2. The Explorer's CSV button still exports only the current page (25 rows); the Reports page offers
+   the full filtered CSV.
+3. Reports are not yet covered by automated frontend tests; the frontend is verified by type check,
+   lint and build.
+4. Stage 12 (end-to-end testing, deployment, final documentation) is pending.
+
+### 7. Immediate Next Steps
+* Rehearse the 5 December presentation on the current scope (Stages 1–8 and reports).
+* After the presentation, if instructed: Stage 9 (ML model development), as described in the
+  Stages 6–8 entry above.
+

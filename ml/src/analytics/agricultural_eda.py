@@ -7,14 +7,15 @@ Strictly enforces unit isolation (Metric Tonnes vs Number of Nuts).
 from typing import Dict, Any, Optional, Tuple
 import numpy as np
 import pandas as pd
-from ml.src.database.connection import run_query, load_agricultural_data
+from ml.src.analytics.data_scope import NON_AGGREGATE_CROP_FILTER, get_partial_years
+from ml.src.database.connection import run_query
 
 def calculate_overall_summary_statistics() -> Dict[str, Any]:
     """
     Computes summary descriptive statistics for agricultural records.
     Separates field crops (Tonnes) from tree crops like Coconut (Nuts).
     """
-    sql = """
+    sql = f"""
         SELECT 
             COUNT(*) as total_records,
             COUNT(DISTINCT state_id) as num_states,
@@ -23,13 +24,14 @@ def calculate_overall_summary_statistics() -> Dict[str, Any]:
             COUNT(DISTINCT season) as num_seasons,
             MIN(year) as min_year,
             MAX(year) as max_year
-        FROM agricultural_records;
+        FROM agricultural_records a
+        WHERE {NON_AGGREGATE_CROP_FILTER};
     """
     meta_df = run_query(sql)
     meta = meta_df.iloc[0].to_dict()
 
     # Field crops statistics (Tonnes / Hectares)
-    field_sql = """
+    field_sql = f"""
         SELECT 
             'Field Crops (Tonnes)' as crop_group,
             COUNT(*) as count,
@@ -54,13 +56,13 @@ def calculate_overall_summary_statistics() -> Dict[str, Any]:
             ROUND(SUM(area)::numeric, 2) as total_area,
             ROUND(SUM(production)::numeric, 2) as total_production,
             ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield
-        FROM agricultural_records
-        WHERE yield_unit = 'Tonnes/Hectare';
+        FROM agricultural_records a
+        WHERE yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER};
     """
     field_df = run_query(field_sql)
 
     # Coconut statistics (Number of Nuts / Hectare)
-    coconut_sql = """
+    coconut_sql = f"""
         SELECT 
             'Coconut (Number of Nuts)' as crop_group,
             COUNT(*) as count,
@@ -85,8 +87,8 @@ def calculate_overall_summary_statistics() -> Dict[str, Any]:
             ROUND(SUM(area)::numeric, 2) as total_area,
             ROUND(SUM(production)::numeric, 2) as total_production,
             ROUND((SUM(production) / NULLIF(SUM(area), 0))::numeric, 4) as aggregate_yield
-        FROM agricultural_records
-        WHERE yield_unit = 'Nuts/Hectare';
+        FROM agricultural_records a
+        WHERE yield_unit = 'Nuts/Hectare' AND {NON_AGGREGATE_CROP_FILTER};
     """
     coconut_df = run_query(coconut_sql)
 
@@ -106,7 +108,8 @@ def get_annual_production_trends(
     """
     Calculates annual total production, total cultivated area, and mathematically
     sound aggregate yield (Sum(Production) / Sum(Area)) from 1997 to 2015.
-    Also computes year-over-year (YoY) percentage changes.
+    Also computes year-over-year (YoY) percentage changes and indices, which are
+    null wherever they would compare against a partial reporting year.
 
     Optional filters (used by the Stage 5 API) narrow the aggregation by crop,
     state, season, or harvest-year range while preserving the default Stage 4
@@ -120,6 +123,8 @@ def get_annual_production_trends(
         joins += "\n        JOIN crops c ON a.crop_id = c.id"
         where += " AND c.crop_name = :crop_name"
         params["crop_name"] = crop_name
+    else:
+        where += f" AND {NON_AGGREGATE_CROP_FILTER}"
     if state_name:
         joins += "\n        JOIN states s ON a.state_id = s.id"
         where += " AND s.state_name = :state_name"
@@ -147,27 +152,32 @@ def get_annual_production_trends(
     """
     df = run_query(sql, params)
 
+    yoy_columns = ["production_yoy_pct", "area_yoy_pct", "yield_yoy_pct"]
+    index_columns = ["production_index_1997", "area_index_1997", "yield_index_1997"]
     if df.empty:
-        for column in (
-            "production_yoy_pct", "area_yoy_pct", "yield_yoy_pct",
-            "production_index_1997", "area_index_1997", "yield_index_1997",
-        ):
+        for column in yoy_columns + index_columns:
             df[column] = pd.Series(dtype="float64")
+        df["is_partial_year"] = pd.Series(dtype="bool")
         return df
 
-    # Calculate Year-over-Year (YoY) percentage changes
+    df["is_partial_year"] = df["year"].isin(get_partial_years())
+
     df["production_yoy_pct"] = df["total_production"].pct_change() * 100
     df["area_yoy_pct"] = df["total_area"].pct_change() * 100
     df["yield_yoy_pct"] = df["aggregate_yield"].pct_change() * 100
 
-    # Long-term change relative to the first year in the returned series
+    # Indices are relative to the first complete year in the returned series
     # (1997 for the unfiltered national series; the filtered start year otherwise).
-    base_prod = df.iloc[0]["total_production"]
-    base_area = df.iloc[0]["total_area"]
-    base_yield = df.iloc[0]["aggregate_yield"]
-    df["production_index_1997"] = (df["total_production"] / base_prod * 100) if base_prod else np.nan
-    df["area_index_1997"] = (df["total_area"] / base_area * 100) if base_area else np.nan
-    df["yield_index_1997"] = (df["aggregate_yield"] / base_yield * 100) if base_yield else np.nan
+    complete = df[~df["is_partial_year"]]
+    base = (complete if not complete.empty else df).iloc[0]
+    df["production_index_1997"] = (df["total_production"] / base["total_production"] * 100) if base["total_production"] else np.nan
+    df["area_index_1997"] = (df["total_area"] / base["total_area"] * 100) if base["total_area"] else np.nan
+    df["yield_index_1997"] = (df["aggregate_yield"] / base["aggregate_yield"] * 100) if base["aggregate_yield"] else np.nan
+
+    # A partial year compared with a complete one shows a coverage gap, not a real change.
+    touches_partial = df["is_partial_year"] | df["is_partial_year"].shift(fill_value=False)
+    df.loc[touches_partial, yoy_columns] = np.nan
+    df.loc[df["is_partial_year"], index_columns] = np.nan
 
     return df
 
@@ -191,6 +201,8 @@ def get_seasonal_distribution(
         joins += "\n        JOIN crops c ON a.crop_id = c.id"
         unit_clause += " AND c.crop_name = :crop_name"
         params["crop_name"] = crop_name
+    else:
+        unit_clause += f" AND {NON_AGGREGATE_CROP_FILTER}"
     if state_name:
         joins += "\n        JOIN states s ON a.state_id = s.id"
         unit_clause += " AND s.state_name = :state_name"

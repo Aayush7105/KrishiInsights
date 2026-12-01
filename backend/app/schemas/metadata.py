@@ -16,6 +16,7 @@ class CropOption(BaseModel):
     id: int
     name: str
     category: Optional[str] = None
+    is_aggregate: bool = False
 
 
 class DistrictOption(BaseModel):

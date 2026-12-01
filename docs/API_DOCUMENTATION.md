@@ -56,6 +56,9 @@ Successful responses are endpoint-specific Pydantic models. Every failure uses:
 ### Units and methodology
 
 - **Field crops:** production in **Tonnes**, area in **Hectares**, yield in **Tonnes/Hectare**.
+- **Fibre crops** (`Cotton(lint)`, `Jute`, `Mesta`, `Jute & mesta`, `Sannhamp`) are published by DES
+  in bales (170 kg for cotton lint, 180 kg for the others). Preprocessing converts them to tonnes,
+  so the API reports them in Tonnes like every other field crop (see `datasets/README.md`).
 - **Coconut:** production in **Number of Nuts**, area in **Hectares**, yield in **Nuts/Hectare**.
 - Field-crop totals and coconut totals are **never summed or averaged together**.
 - **Aggregate yield is always `Sum(Production) / Sum(Cultivated Area)`**, never a mean of record yields.
@@ -63,9 +66,21 @@ Successful responses are endpoint-specific Pydantic models. Every failure uses:
   subdivisions. District-level rainfall does not exist in this dataset and is never fabricated.
 - Rainfall correlations are **associations, not causation**; every correlation response carries
   the established caveats (irrigation, fertiliser, soil, management, Simpson's paradox).
-- **2015 is a partial DES reporting year** (561 field-crop records versus ~10,000–17,000 in complete
-  years). Trend responses keep the 2015 point but flag `is_partial_year` and compute change
-  percentages through the last complete year (2014).
+- **DES summary crops are excluded from aggregates.** `Total foodgrain`, `Pulses total` and
+  `Oilseeds total` (`is_aggregate: true` in `/metadata/filters`, 880 records) repeat the production
+  of the crops they sum. Every cross-crop total, trend, season split, state and district leaderboard,
+  state detail, diversity index, crop ranking and seasonal correlation leaves them out. They are
+  returned only when requested directly: `/agriculture/records?crop_id=…`,
+  `/analytics/crops/{crop_id}/performance`, or a `crop_id` filter on trends, seasons, states and
+  districts. `methodology.aggregate_crop_exclusion` states the rule in every response that carries
+  `methodology`.
+- **Partial reporting years** are derived from the data, not hardcoded: a harvest year with fewer
+  than half the median number of records per year is partial. Today that is **2015** (561 records
+  versus 8,860–17,139 in complete years). Trend responses keep the 2015 point and flag
+  `is_partial_year`, but its YoY changes and indices are `null`, change percentages run through the
+  last complete year (2014), crop-performance extremes and CV use complete years only, and
+  correlations use 1997–2014. Totals over all records (overview, leaderboards) still include 2015;
+  `coverage.partial_years` lists the partial years.
 - LPA (long-period average) departures in rainfall trends are relative to the **returned period and
   scope**, not the fixed 115-year national baseline. This is stated in `lpa_basis`.
 
@@ -121,7 +136,8 @@ definitions.
 No parameters.
 
 Key fields: `coverage.{year_start, year_end, total_records, field_crop_records, coconut_records,
-state_count, district_count, crop_count, season_count, available_years}`,
+state_count, district_count, crop_count, season_count, available_years, partial_years,
+aggregate_crop_records}`,
 `field_crops` / `coconut` (`record_count`, `total_production`, `total_area`, `aggregate_yield`,
 mean/median/std/min/max/IQR for production, area, and yield), `seasons[]`, `units`, `methodology`.
 
@@ -140,6 +156,8 @@ mean/median/std/min/max/IQR for production, area, and yield), `seasons[]`, `unit
 Field crops only (`Tonnes/Hectare`). Returns `summary` (`base_year`, `final_year`,
 `complete_period_end_year`, `partial_years`, change percentages) and `points[]` with production,
 area, `aggregate_yield`, record count, YoY changes, indices base 1997, and `is_partial_year`.
+YoY values are `null` on a partial-year point and on the point after it; indices are `null` on
+partial-year points.
 
 ---
 
@@ -166,7 +184,7 @@ Coconut excluded. Returns per-season production, area, aggregate yield, distinct
 | `min_observations` | int ≥ 1 | 100 | Filters low-sample crops |
 | `crop_category` | string | – | e.g. `Cereal`, `Pulse`, `Oilseed` |
 
-Field crops only; coconut never appears. Each item includes `rank`, ids, `metric_value`,
+Field crops only; coconut and the DES summary crops never appear. Each item includes `rank`, ids, `metric_value`,
 `aggregate_yield`, `total_production`, `total_area`, and `observations`.
 
 ---
@@ -179,8 +197,10 @@ Field crops only; coconut never appears. Each item includes `rank`, ids, `metric
 | `top_limit` | int 1–20 | 5 | Number of top states/districts |
 
 Returns the crop's production/yield units, `partial_years`, summary (`max_production_year`,
-`min_production_year`, mean annual production, production CV%), `annual_trend[]`,
-`top_states[]`, `top_districts[]`, and `seasonal_breakdown[]`.
+`min_production_year`, mean annual production, production CV%, all over complete years only),
+`annual_trend[]` (every year, partial ones flagged), `top_states[]` (`state_id`, `state_name`, …),
+`top_districts[]` (`state_id`, `state_name`, `district_id`, `district_name`, …), and
+`seasonal_breakdown[]`. Works for every crop, including the DES summary crops.
 
 ---
 
@@ -248,7 +268,7 @@ H' = -Σ p_i · ln(p_i)        p_i = crop area share
 effective_crops = exp(H')
 ```
 
-Each item includes `crop_richness`, `shannon_diversity_index`, `effective_crops_count`,
+Each item includes `state_id`, `state_name`, `crop_richness`, `shannon_diversity_index`, `effective_crops_count`,
 `primary_crop`, and `total_cultivated_area`. `methodology` explains the formula.
 
 ---
@@ -291,7 +311,9 @@ reporting years, and `source_id`. Includes geographic-resolution and subdivision
 | `crop_id` | int ≥ 1 | Rice | Crop used for state sensitivity |
 | `crops` | comma-separated names | Stage 4 top-crop list | Crop-scope only; unknown names → 400 |
 
-Analysis window is fixed to the 1997–2015 overlap of the two datasets. The response always contains
+The analysis window is the complete harvest years shared by the two datasets (currently
+1997–2014); `excluded_partial_years` lists the partial years left out (`[2015]`). Seasonal
+correlations exclude the DES summary crops. `state[]` items include `state_id`. The response always contains
 `caveats` and `limitations`, including the correlation-is-not-causation statement and the
 district-rainfall limitation. Depending on `scope`, one or more of `seasonal`, `crop`, and `state`
 arrays are populated; the others are `null`.
@@ -330,30 +352,79 @@ Individual historical records with joined state/district/crop names and explicit
 | `state_id` | int ≥ 1 | Optionally narrow the district list to one state; unknown → 404 |
 
 Returns `states[]`, `districts[]` (each with `state_id` for dependent selection), `crops[]` (with
-category), `seasons[]`, agricultural `years` and `rainfall_years` (min/max/values), `units`, and
+category and `is_aggregate`), `seasons[]`, agricultural `years` and `rainfall_years` (min/max/values), `units`, and
 `geographic_notes`.
+
+---
+
+### 3.7 Reports (Stage 11)
+
+Downloads, served as attachments (`Content-Disposition: attachment; filename="..."`, `Cache-Control: no-store`).
+Failures use the normal JSON error envelope. These routes are left out of `/openapi.json` because the frontend's
+generated client types assume JSON success responses; the frontend reaches them through the Next.js proxies
+`/api/reports/summary` and `/api/reports/records`.
+
+#### `GET /api/v1/reports/summary.pdf`
+
+| Parameter | Type | Notes |
+| :--- | :--- | :--- |
+| `state_id` | int ≥ 1 | Unknown → 404 `not_found` |
+| `crop_id` | int ≥ 1 | Unknown → 404 `not_found` |
+| `season` | string | Exact season name |
+| `start_year`, `end_year` | int | Inclusive; `start_year > end_year` → 400 `invalid_filter` |
+
+`application/pdf`, A4, usually 2–3 pages, built with ReportLab from the existing analytics services (no new SQL).
+Contents: title and scope; applied filters and data sources; summary tiles and table (production in t, area in ha,
+aggregate yield in t/ha, records in the totals, records matching the CSV, yield change between the first and last
+complete years, partial-year note); annual trend chart (matplotlib: production and aggregate yield, partial year
+2015 left out and labelled); season table (when no season is chosen); top 10 states, or top 10 districts when a state
+is chosen; top 10 crops (only when no crop, season or year filter is set, because the crop rankings are unfiltered);
+the state's IMD rainfall profile, the crop's Kharif/Autumn yield vs June–September rainfall correlation (when a crop
+is chosen) and the correlation caveats (when a state is chosen); method notes. Coconut reports use nuts and nuts/ha
+and leave out the tonne-based rankings. Every page has a footer with the page number,
+"KrishiInsights · generated <timestamp IST>" and the source line. Filename:
+`krishiinsights_summary_<state>_<crop>_<season>_<years>_<date>.pdf` (only the filters that are set).
+
+#### `GET /api/v1/reports/records.csv`
+
+Same parameters, validation and ordering as `GET /api/v1/agriculture/records` (`state_id`, `district_id`, `crop_id`,
+`season`, `year` or `start_year`/`end_year`, `sort_by`, `sort_order`), without pagination: every matching record is
+streamed (`text/csv; charset=utf-8`, UTF-8 BOM for Excel). The `X-Total-Records` header equals
+`pagination.total_records` from the explorer endpoint.
+
+Columns: `record_id, state, district, crop, crop_category, season, year, area, area_unit, production,
+production_unit, source_production_unit, yield, yield_unit`. `source_production_unit` is the unit DES published
+(`Bales of 170 kg` for Cotton(lint), `Bales of 180 kg` for Jute, Mesta, Jute & mesta and Sannhamp, otherwise the
+same as `production_unit`), taken from `BALE_WEIGHT_KG` in `scripts/preprocess_data.py`. The full national export
+(242,296 rows, about 28 MB) takes about 5 s locally. Filename:
+`krishiinsights_records_<filters>_<date>.csv`.
 
 ---
 
 ## 4. Verified Response Values
 
-These values were asserted against the local database during the Stage 5 test run:
+These values were asserted against the local database after the December 2026 data-correctness
+fixes (bale conversion, summary-crop exclusion, partial-year handling):
 
 | Metric | Value |
 | :--- | ---: |
-| Agricultural records | 242,296 |
-| Field-crop records | 240,338 |
+| Agricultural records in the database | 242,296 |
+| Records in analytics totals (excluding 880 summary-crop records) | 241,416 |
+| Field-crop records | 239,458 |
 | Coconut records | 1,958 |
-| States / districts / crops / seasons | 33 / 652 / 124 / 6 |
-| Agricultural years | 1997–2015 |
+| States / districts / crops (excluding summary crops) / seasons | 33 / 652 / 121 / 6 |
+| Agricultural years | 1997–2015 (2015 partial) |
 | Rainfall years | 1901–2015 |
-| National field-crop production | 10,866,446,416.10 Tonnes |
-| National field-crop aggregate yield | 3.7211 T/Ha |
-| Karnataka Shannon index | ≈ 2.94 (highest) |
+| National field-crop production | 10,357,696,685.52 Tonnes |
+| National field-crop aggregate yield | 3.6771 T/Ha |
+| Karnataka Shannon index | ≈ 2.99 (highest) |
 | Punjab Shannon index | ≈ 1.19 (monoculture) |
-| Rice max production year | 2014 (104,018,196 Tonnes) |
+| Rice max / min production year (complete years) | 2014 (104,018,196 t) / 1997 (65,602,404 t) |
+| Rice production CV (1997–2014) | 12.08% |
+| Cotton (lint) / Jute national yield, 1997–2014 | 0.32 / 2.22 T/Ha |
 
-The 2015 partial year and unit isolation rules are asserted directly in `backend/tests/test_stage5_api.py`.
+The partial-year, summary-crop and unit rules are asserted in `backend/tests/test_stage5_api.py`
+and `backend/tests/test_data_correctness.py`.
 
 ---
 
@@ -399,8 +470,7 @@ summary endpoint intended for caching at the frontend layer.
 ## 6. Testing
 
 ```bash
-.venv/bin/python -m pytest backend/tests -q
-.venv/bin/python -m pytest ml/tests/test_analytics.py -q
+.venv/bin/python -m pytest backend/tests ml/tests -q
 ```
 
 `backend/tests/test_stage5_api.py` covers:
@@ -414,7 +484,11 @@ summary endpoint intended for caching at the frontend layer.
 - 400/404/422 error paths and the consistent error envelope;
 - a broken database session returning 503 without leaking driver details.
 
-The suite skips automatically when PostgreSQL is unreachable. It performs no writes.
+`backend/tests/test_data_correctness.py` covers the bale-to-tonne conversion, the exclusion of
+summary crops from national, state and district totals and rankings, partial-year handling in
+crop CV, extremes, trends and correlations, and the `state_id` / `district_id` fields.
+
+The suites skip automatically when PostgreSQL is unreachable. They perform no writes.
 
 ---
 
@@ -423,7 +497,8 @@ The suite skips automatically when PostgreSQL is unreachable. It performs no wri
 1. The API is synchronous (`def` handlers) because the Stage 4 analytics layer is pandas/SQLAlchemy
    synchronous. Async endpoints would add complexity without throughput benefit at this scale.
 2. Rainfall is state-level only; district rainfall endpoints are intentionally absent.
-3. Correlation scope is fixed to 1997–2015, the overlap between crop and rainfall datasets.
+3. Correlation scope is the complete harvest years in the overlap between the crop and rainfall
+   datasets (1997–2014).
 4. `/analytics/overview` recomputes full-table statistics per request; frontend caching or a
    materialized summary is the appropriate Stage 6 optimization if needed.
 5. Machine-learning prediction endpoints are deliberately **not** implemented in Stage 5.

@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import agriculture, analytics, health, metadata
+from app.api.routes import reports
 from app.core.config import settings
 from app.core.errors import ApiError, error_payload, validation_details
 
@@ -99,6 +100,7 @@ app.include_router(health.router, prefix=settings.API_PREFIX)
 app.include_router(analytics.router, prefix=f"{settings.API_PREFIX}/v1")
 app.include_router(agriculture.router, prefix=f"{settings.API_PREFIX}/v1")
 app.include_router(metadata.router, prefix=f"{settings.API_PREFIX}/v1")
+app.include_router(reports.router, prefix=f"{settings.API_PREFIX}/v1")
 
 
 @app.get("/", tags=["Root"])

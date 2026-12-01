@@ -252,7 +252,8 @@ def get_rainfall_correlations(
     ),
 ) -> RainfallCorrelationsResponse:
     """
-    Pearson and Spearman associations over 1997-2015. Correlation is not causation;
+    Pearson and Spearman associations over the complete harvest years (1997-2014; the
+    partial 2015 sample is excluded). Correlation is not causation;
     every response includes the established methodological caveats.
     """
     crop_names: Optional[List[str]] = None

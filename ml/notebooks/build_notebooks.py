@@ -81,13 +81,15 @@ def create_nb01():
         ("markdown", """# KrishiInsights — Agricultural Exploratory Data Analysis (EDA)
 
 **Project:** KrishiInsights (Agricultural Data Analytics & Crop Yield Intelligence Platform)  
-**Database:** Neon Serverless PostgreSQL (`neondb`)  
+**Database:** PostgreSQL (connection from the root `.env`)  
 **Stage:** 4 (Statistical Analysis & Exploratory Data Analysis)
 
 ### Objectives
 1. Inspect metadata and high-level distribution of agricultural records.
 2. Calculate national descriptive statistics with strict unit segregation (Metric Tonnes vs Number of Nuts).
 3. Compute historical production, area, and aggregate yield trends (1997–2015) with YoY percentage growth.
+
+DES summary rows (Total foodgrain, Pulses total, Oilseeds total) are excluded from every aggregate. 2015 is a partial reporting year: its YoY changes and indices are left blank.
 4. Analyze seasonal production distribution across Kharif, Rabi, Summer, Autumn, Winter, and Whole Year.
 """),
         ("code", """import os
@@ -126,7 +128,7 @@ Computes mathematically sound national yield:
 $$\\text{Aggregate Yield} = \\frac{\\sum \\text{Production}}{\\sum \\text{Area}}$$
 """),
         ("code", """trends_df = get_annual_production_trends(unit_filter="Tonnes/Hectare")
-display_cols = ["year", "total_production", "total_area", "aggregate_yield", "production_yoy_pct", "yield_yoy_pct", "production_index_1997"]
+display_cols = ["year", "total_production", "total_area", "aggregate_yield", "production_yoy_pct", "yield_yoy_pct", "production_index_1997", "is_partial_year"]
 print(trends_df[display_cols].to_string(index=False))
 """),
         ("markdown", """## 3. Seasonal Agricultural Breakdown
@@ -153,14 +155,14 @@ def create_nb02():
         ("markdown", """# KrishiInsights — Crop Performance & Comparative Analysis
 
 **Project:** KrishiInsights  
-**Database:** Neon Serverless PostgreSQL (`neondb`)  
+**Database:** PostgreSQL (connection from the root `.env`)  
 **Stage:** 4 (Statistical Analysis & Exploratory Data Analysis)
 
 ### Objectives
 1. Deep single-crop historical performance profiling (Rice, Wheat, Sugarcane).
-2. National crop rankings across 124 crops by Production, Cultivated Area, and Aggregate Yield.
+2. National crop rankings across 121 crops (DES summary rows excluded) by Production, Cultivated Area, and Aggregate Yield.
 3. Production variability analysis using Coefficient of Variation ($CV = \\frac{\\sigma}{\\mu} \\times 100$).
-4. Long-term crop growth and decline rankings comparing smoothed 3-year windows (1997–1999 vs 2013–2015).
+4. Long-term crop growth and decline rankings comparing smoothed windows (1997–1999 vs 2013–2015, with the partial 2015 year left out).
 """),
         ("code", """import os
 import sys
@@ -176,7 +178,7 @@ from ml.src.analytics.crop_analysis import (
 print("Crop analysis modules successfully imported.")
 """),
         ("markdown", """## 1. Single-Crop Deep Profile: Rice
-Analyzes national production trend, top producing states, and composite districts.
+Analyzes national production trend, top producing states, and composite districts. CV, peak and lowest year use complete reporting years only.
 """),
         ("code", """rice_profile = get_crop_historical_profile("Rice")
 
@@ -208,7 +210,7 @@ print("\\n=== Top 10 Field Crops by Aggregate Yield (Tonnes/Ha) ===")
 print(top_yield[["crop_name", "crop_category", "aggregate_yield", "total_production"]].to_string(index=False))
 """),
         ("markdown", """## 3. Crop Growth and Decline Analysis
-Compares baseline (1997–1999) vs ending horizon (2013–2015) using 3-year smoothed averages.
+Compares baseline (1997–1999) vs ending horizon (2013–2015) using smoothed averages. The partial 2015 year is left out, so the recent window covers 2013–2014.
 """),
         ("code", """growth_analysis = get_crop_growth_and_decline_rankings(limit=5)
 
@@ -230,7 +232,7 @@ def create_nb03():
         ("markdown", """# KrishiInsights — Regional Agricultural Analysis
 
 **Project:** KrishiInsights  
-**Database:** Neon Serverless PostgreSQL (`neondb`)  
+**Database:** PostgreSQL (connection from the root `.env`)  
 **Stage:** 4 (Statistical Analysis & Exploratory Data Analysis)
 
 ### Objectives
@@ -294,7 +296,7 @@ def create_nb04():
 
 **Project:** KrishiInsights  
 **Data Source:** India Meteorological Department (IMD) 115-Year Historical Rainfall Dataset  
-**Database:** Neon Serverless PostgreSQL (`neondb`)  
+**Database:** PostgreSQL (connection from the root `.env`)  
 **Stage:** 4 (Statistical Analysis & Exploratory Data Analysis)
 
 ### Objectives
@@ -356,8 +358,8 @@ def create_nb05():
         ("markdown", """# KrishiInsights — Agro-Climatic Correlation & Outlier Analysis
 
 **Project:** KrishiInsights  
-**Overlapping Window:** 1997–2015 (19 common harvest years)  
-**Database:** Neon Serverless PostgreSQL (`neondb`)  
+**Correlation Window:** 1997–2014 (18 complete harvest years; the partial 2015 sample is left out)  
+**Database:** PostgreSQL (connection from the root `.env`)  
 **Stage:** 4 (Statistical Analysis & Exploratory Data Analysis)
 
 ### Objectives
@@ -383,11 +385,11 @@ from ml.src.analytics.outlier_analysis import (
     analyze_crop_yield_anomalies,
     classify_anomalies_summary
 )
-from ml.src.database.connection import load_agricultural_data
+from ml.src.database.connection import load_agricultural_data, run_query
 
 print("Correlation and outlier modules successfully imported.")
 """),
-        ("markdown", """## 1. Paired Seasonal Correlation Analysis (1997–2015)
+        ("markdown", """## 1. Paired Seasonal Correlation Analysis (1997–2014)
 Aligns Southwest Monsoon with Kharif, Winter rainfall with Rabi, and Pre-monsoon with Summer.
 """),
         ("code", """seasonal_corr_df = calculate_seasonal_correlations()
@@ -409,9 +411,11 @@ print("=== State-Level Rainfall Sensitivity Contrast ===")
 print(state_sens_df.to_string(index=False))
 """),
         ("markdown", """## 4. Outlier Analysis and Anomaly Classification
-Detects statistical outliers and separates legitimate agro-climatic extremes from data anomalies.
+Detects statistical outliers and separates legitimate agro-climatic extremes from data anomalies. DES summary rows are left out.
 """),
-        ("code", """agri_df = load_agricultural_data()
+        ("code", """aggregate_crops = set(run_query("SELECT crop_name FROM crops WHERE is_aggregate")["crop_name"])
+agri_df = load_agricultural_data()
+agri_df = agri_df[~agri_df["crop_name"].isin(aggregate_crops)]
 macro_anomalies = classify_anomalies_summary(agri_df)
 
 print("=== Macro Anomaly Classification Summary ===")

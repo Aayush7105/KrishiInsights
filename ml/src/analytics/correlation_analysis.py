@@ -1,6 +1,7 @@
 """
 KrishiInsights ML Module - Rainfall and Agriculture Correlation Analysis
-Analyzes Pearson and Spearman statistical relationships over the overlapping 1997-2015 window.
+Analyzes Pearson and Spearman statistical relationships over the complete harvest years
+shared by the crop and rainfall datasets (1997-2014; the partial 2015 sample is left out).
 Strictly embeds agricultural caveats regarding irrigation, soil, and management practices.
 """
 
@@ -8,19 +9,20 @@ from typing import Dict, Any, List, Optional, Tuple
 import pandas as pd
 import numpy as np
 from scipy import stats
+from ml.src.analytics.data_scope import NON_AGGREGATE_CROP_FILTER, get_partial_years
 from ml.src.database.connection import run_query
 
 def calculate_seasonal_correlations() -> pd.DataFrame:
     """
     Computes Pearson (r) and Spearman (rho) correlations between paired seasonal rainfall
-    and aggregate agricultural production and yield across 1997-2015:
+    and aggregate agricultural production and yield across complete harvest years:
     1. Southwest Monsoon (Jun-Sep) vs Kharif Production & Yield
     2. Rabi / Winter Rainfall (Oct-Feb) vs Rabi Production & Yield
     3. Pre-monsoon Rainfall (Mar-May) vs Summer Production & Yield
     4. Annual Rainfall vs Whole Year Production
     """
     # 1. Fetch aggregated seasonal totals per state per year
-    sql = """
+    sql = f"""
         WITH agri_seasonal AS (
             SELECT 
                 a.state_id,
@@ -31,7 +33,8 @@ def calculate_seasonal_correlations() -> pd.DataFrame:
                 (SUM(a.production) / NULLIF(SUM(a.area), 0)) as aggregate_yield
             FROM agricultural_records a
             WHERE a.yield_unit = 'Tonnes/Hectare'
-              AND a.year >= 1997 AND a.year <= 2015
+              AND {NON_AGGREGATE_CROP_FILTER}
+              AND a.year <> ALL(:partial_years)
             GROUP BY a.state_id, a.year, a.season
         )
         SELECT 
@@ -49,7 +52,7 @@ def calculate_seasonal_correlations() -> pd.DataFrame:
         JOIN states s ON ag.state_id = s.id
         JOIN rainfall_records r ON ag.state_id = r.state_id AND ag.year = r.year;
     """
-    df = run_query(sql)
+    df = run_query(sql, {"partial_years": get_partial_years()})
 
     pairings = [
         ("Monsoon Rainfall vs Kharif Yield", "Kharif", "monsoon_rainfall_mm", "aggregate_yield"),
@@ -67,6 +70,8 @@ def calculate_seasonal_correlations() -> pd.DataFrame:
         if len(sub) > 10:
             p_r, p_p = stats.pearsonr(sub[rain_col], sub[agri_col])
             s_rho, s_p = stats.spearmanr(sub[rain_col], sub[agri_col])
+            if np.isnan([p_r, s_rho]).any():
+                continue
             results.append({
                 "relationship": label,
                 "season": season_filter,
@@ -78,7 +83,11 @@ def calculate_seasonal_correlations() -> pd.DataFrame:
                 "significance_at_5pct": p_p < 0.05
             })
 
-    return pd.DataFrame(results)
+    columns = [
+        "relationship", "season", "sample_size", "pearson_r", "pearson_p_value",
+        "spearman_rho", "spearman_p_value", "significance_at_5pct",
+    ]
+    return pd.DataFrame(results, columns=columns)
 
 def calculate_crop_rainfall_correlations(
     top_crops: Optional[List[str]] = None
@@ -112,11 +121,11 @@ def calculate_crop_rainfall_correlations(
         JOIN rainfall_records r ON a.state_id = r.state_id AND a.year = r.year
         WHERE c.crop_name IN :crops
           AND a.yield_unit = 'Tonnes/Hectare'
-          AND a.year >= 1997 AND a.year <= 2015
+          AND a.year <> ALL(:partial_years)
         GROUP BY c.crop_name, c.crop_category, a.state_id, a.year, a.season, 
                  r.annual_rainfall_mm, r.monsoon_rainfall_mm, r.rabi_rainfall_mm;
     """
-    df = run_query(sql, {"crops": tuple(top_crops)})
+    df = run_query(sql, {"crops": tuple(top_crops), "partial_years": get_partial_years()})
 
     results = []
     for crop in top_crops:
@@ -142,6 +151,8 @@ def calculate_crop_rainfall_correlations(
 
         # Production correlation
         p_r_p, p_p_p = stats.pearsonr(c_df[rain_col], c_df["production"])
+        if np.isnan([p_r_y, s_rho_y, p_r_p]).any():
+            continue
 
         results.append({
             "crop_name": crop,
@@ -155,7 +166,11 @@ def calculate_crop_rainfall_correlations(
             "statistically_significant": p_p_y < 0.05
         })
 
-    return pd.DataFrame(results).sort_values(by="yield_pearson_r", ascending=False).reset_index(drop=True)
+    columns = [
+        "crop_name", "crop_category", "aligned_rainfall", "sample_size", "yield_pearson_r",
+        "yield_pearson_p", "yield_spearman_rho", "prod_pearson_r", "statistically_significant",
+    ]
+    return pd.DataFrame(results, columns=columns).sort_values(by="yield_pearson_r", ascending=False).reset_index(drop=True)
 
 def calculate_state_level_rainfall_sensitivity(
     target_crop: str = "Rice"
@@ -167,6 +182,7 @@ def calculate_state_level_rainfall_sensitivity(
     """
     sql = """
         SELECT 
+            s.id as state_id,
             s.state_name,
             a.year,
             SUM(a.production) as production,
@@ -179,18 +195,21 @@ def calculate_state_level_rainfall_sensitivity(
         JOIN rainfall_records r ON a.state_id = r.state_id AND a.year = r.year
         WHERE c.crop_name = :crop
           AND a.season IN ('Kharif', 'Autumn')
-          AND a.year >= 1997 AND a.year <= 2015
-        GROUP BY s.state_name, a.year, r.monsoon_rainfall_mm
+          AND a.year <> ALL(:partial_years)
+        GROUP BY s.id, s.state_name, a.year, r.monsoon_rainfall_mm
         HAVING SUM(a.area) > 10000;
     """
-    df = run_query(sql, {"crop": target_crop})
+    df = run_query(sql, {"crop": target_crop, "partial_years": get_partial_years()})
 
     results = []
-    for state, group in df.groupby("state_name"):
+    for (state_id, state), group in df.groupby(["state_id", "state_name"]):
         if len(group) >= 10:
             r_y, p_y = stats.pearsonr(group["monsoon_rainfall_mm"], group["aggregate_yield"])
             rho_y, _ = stats.spearmanr(group["monsoon_rainfall_mm"], group["aggregate_yield"])
+            if np.isnan([r_y, rho_y]).any():
+                continue
             results.append({
+                "state_id": int(state_id),
                 "state_name": state,
                 "crop": target_crop,
                 "years_analyzed": len(group),
@@ -201,4 +220,8 @@ def calculate_state_level_rainfall_sensitivity(
                 "mean_yield": round(float(group["aggregate_yield"].mean()), 2)
             })
 
-    return pd.DataFrame(results).sort_values(by="yield_pearson_r", ascending=False).reset_index(drop=True)
+    columns = [
+        "state_id", "state_name", "crop", "years_analyzed", "yield_pearson_r", "yield_spearman_rho",
+        "p_value", "mean_monsoon_rainfall", "mean_yield",
+    ]
+    return pd.DataFrame(results, columns=columns).sort_values(by="yield_pearson_r", ascending=False).reset_index(drop=True)

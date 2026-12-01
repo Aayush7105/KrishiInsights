@@ -66,7 +66,7 @@ def plot_production_area_trends(
     labels = [l.get_label() for l in lines]
     ax1.legend(lines, labels, loc="upper left", frameon=True)
 
-    plt.title("Historical Agricultural Production & Cultivated Area in India (1997–2015)", fontsize=13, fontweight="bold", pad=15)
+    plt.title(f"Historical Agricultural Production & Cultivated Area in India ({years.min()}–{years.max()})", fontsize=13, fontweight="bold", pad=15)
     plt.tight_layout()
     plt.savefig(save_path, dpi=300)
     plt.close()
@@ -95,7 +95,7 @@ def plot_national_yield_trend(
     rolling_yield = yield_val.rolling(window=3, min_periods=1).mean()
     ax.plot(years, rolling_yield, color="#264653", linestyle=":", linewidth=2, label="3-Year Moving Average")
 
-    ax.set_title("Aggregate Field Crop Yield Trend in India (1997–2015)", fontsize=13, fontweight="bold", pad=15)
+    ax.set_title(f"Aggregate Field Crop Yield Trend in India ({years.min()}–{years.max()})", fontsize=13, fontweight="bold", pad=15)
     ax.set_xlabel("Crop Year", fontweight="bold")
     ax.set_ylabel("Yield (Tonnes / Hectare)", fontweight="bold")
     ax.set_xticks(years)

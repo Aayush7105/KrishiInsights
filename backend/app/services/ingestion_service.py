@@ -75,6 +75,9 @@ CROP_CATEGORY_MAP = {
     'Lab-Lab': 'Vegetable', 'Other Vegetables': 'Vegetable'
 }
 
+# DES summary rows that total other crops; analytics exclude them from cross-crop aggregates.
+AGGREGATE_CROP_NAMES = frozenset({'Total foodgrain', 'Pulses total', 'Oilseeds total'})
+
 # IMD 36 Subdivisions to Indian States mapping
 SUBDIVISION_TO_STATES = {
     'ANDAMAN & NICOBAR ISLANDS': ['Andaman and Nicobar Islands'],
@@ -113,6 +116,18 @@ SUBDIVISION_TO_STATES = {
     'TELANGANA': ['Telangana'],
     'UTTARAKHAND': ['Uttarakhand']
 }
+
+AGRI_RECORD_VALUE_COLUMNS = ("area", "production", "yield_amount", "area_unit", "production_unit", "yield_unit")
+
+
+def _upsert_agricultural_records(rows: List[dict]):
+    """Re-ingesting corrected processed data overwrites the measured values of existing rows."""
+    stmt = pg_insert(AgriculturalRecord).values(rows)
+    return stmt.on_conflict_do_update(
+        constraint='uq_agri_record',
+        set_={column: stmt.excluded[column] for column in AGRI_RECORD_VALUE_COLUMNS},
+    )
+
 
 @dataclass
 class IngestionStats:
@@ -187,10 +202,15 @@ class IngestionPipeline:
         # 3. Crops
         unique_crops = sorted(df['Crop'].dropna().astype(str).str.strip().unique())
         for crop_name in unique_crops:
-            category = CROP_CATEGORY_MAP.get(crop_name, "Other")
             stmt = pg_insert(Crop).values(
-                crop_name=crop_name, crop_category=category
-            ).on_conflict_do_nothing(index_elements=['crop_name'])
+                crop_name=crop_name,
+                crop_category=CROP_CATEGORY_MAP.get(crop_name, "Other"),
+                is_aggregate=crop_name in AGGREGATE_CROP_NAMES,
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=['crop_name'],
+                set_={"crop_category": stmt.excluded.crop_category, "is_aggregate": stmt.excluded.is_aggregate},
+            )
             self.session.execute(stmt)
         self.session.commit()
 
@@ -319,10 +339,7 @@ class IngestionPipeline:
 
             # Batch execution
             if len(records_to_insert) >= batch_size:
-                stmt = pg_insert(AgriculturalRecord).values(records_to_insert).on_conflict_do_nothing(
-                    constraint='uq_agri_record'
-                )
-                self.session.execute(stmt)
+                self.session.execute(_upsert_agricultural_records(records_to_insert))
                 self.session.commit()
                 processed_count += len(records_to_insert)
                 logger.info(f"Progress: {processed_count:,} / {total_rows:,} records processed ({time.time() - t0:.1f}s)...")
@@ -330,10 +347,7 @@ class IngestionPipeline:
 
         # Insert remaining records in final batch
         if records_to_insert:
-            stmt = pg_insert(AgriculturalRecord).values(records_to_insert).on_conflict_do_nothing(
-                constraint='uq_agri_record'
-            )
-            self.session.execute(stmt)
+            self.session.execute(_upsert_agricultural_records(records_to_insert))
             self.session.commit()
             processed_count += len(records_to_insert)
 

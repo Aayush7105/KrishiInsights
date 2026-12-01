@@ -30,6 +30,10 @@ class Methodology(BaseModel):
         ...,
         description="Historical coverage and provenance caveat.",
     )
+    aggregate_crop_exclusion: str = Field(
+        ...,
+        description="Why DES summary rows such as 'Total foodgrain' are left out of cross-crop totals.",
+    )
 
 
 class AppliedFilters(BaseModel):

@@ -4,6 +4,105 @@ All notable changes to the KrishiInsights project will be documented in this fil
 
 ---
 
+## [Stage 11 (partial): Reports; chart palette and sidebar update] — 2026-12-01
+
+### Features
+- **Summary PDF:** `GET /api/v1/reports/summary.pdf` (`backend/app/api/routes/reports.py`, `services/report_service.py`, `services/report_pdf.py`). A4 report built with ReportLab for the chosen state, crop, season and year range: filters, coverage, totals, annual trend chart (Matplotlib), rankings, rainfall profile and method notes.
+- **Records CSV:** `GET /api/v1/reports/records.csv` streams every record matching the explorer filters and sort order, read page by page from the database, with unit columns on every row and an `X-Total-Records` header. Both endpoints are left out of the OpenAPI schema because they return files.
+- **Reports page `/reports`:** filters, a preview of what the PDF will contain, and download buttons. Downloads go through Next.js route handlers (`src/app/api/reports/summary/route.ts`, `src/app/api/reports/records/route.ts`) that forward only the allowed query parameters to the backend, so the browser still never calls FastAPI.
+- The Explorer's CSV button still exports the current page (25 rows); the Reports page exports the full filtered set.
+
+### Changed
+- **Chart palette:** one set of colours in `frontend/src/app/globals.css` for light and dark themes: categorical green, blue, amber, violet, coral (`--chart-1` to `--chart-5`); `--chart-positive` / `--chart-negative` for signed values; `--chart-rain` (blue) for rainfall excess and `--chart-negative` (red) for deficit.
+- **Sidebar:** three groups: Analytics (five pages), Export (Reports) and Machine Learning (Yield Prediction and Model Performance, disabled and marked "Planned"). The active item no longer changes font weight.
+
+### Not implemented
+- Stages 9–10 (ML model, prediction API, Yield Prediction and Model Performance pages) are intentionally out of scope for the 5 December presentation. No model, prediction endpoint or model-performance page exists.
+
+### Dependencies
+- Backend: added `reportlab>=4.0` and `matplotlib>=3.8` to `backend/requirements.txt`.
+
+### Verified
+- `.venv/bin/python -m pytest backend/tests ml/tests -q` → 105 passed (includes `backend/tests/test_reports.py`).
+- `cd frontend && npx tsc --noEmit` → clean; `npx eslint .` → clean.
+- `npx next build` → success; routes `/`, `/explorer`, `/crops`, `/regions`, `/rainfall`, `/reports`, `/api/reports/summary`, `/api/reports/records`.
+
+---
+
+## [Stages 6–8: Frontend — Dashboard, Data Explorer, Crop Analysis, Regional Comparison, Rainfall Analysis] — 2026-12-01
+
+### Features
+- **App shell (Stage 6):** shadcn/ui sidebar layout in `frontend/src/app/(app)/` with a header, light/dark/system theme toggle (next-themes; the `D` key switches light/dark outside text fields), shared `loading.tsx` and `error.tsx`. The sidebar lists five working pages and three **Planned** items (Yield Prediction, Model Performance, Reports) that are disabled.
+- **Typed API client:** `src/lib/api/schema.d.ts` is generated from the FastAPI OpenAPI spec (`npm run gen:api`). `client.ts` adds a server-only `fetch` wrapper (one-hour cache, error envelope → `ApiError`); `endpoints.ts` has one function per endpoint.
+- **Shared components (`src/components/shared/`):** KPI card and grid, chart card, filter bar with select and searchable combobox filters, metric toggle, sortable table head, URL pagination, empty and error states, section and page headers, source notes.
+- **URL-driven filters:** every filter, sort, page and metric choice is a URL search parameter named after the backend parameter. Pages are async server components that read `searchParams` and call the API; charts are client components that receive plain data.
+- **Formatting (`src/lib/format.ts`, `measures.ts`):** Indian number grouping (`en-IN`, lakh/crore compact form) and an explicit unit on every value: t, ha, t/ha, nuts, nuts/ha, mm.
+- **Dashboard `/` (Stage 6):** national KPIs (field crops and coconut separately), annual trend with a production/area/yield toggle, top crops, seasonal shares, state leaderboard, rainfall sparkline.
+- **Data Explorer `/explorer` (Stage 7):** state → district dependent filters plus crop, season and year range; server-side sort and pagination (25 rows); CSV download of the current page with unit columns; aggregate-crop and partial-year rows marked.
+- **Crop Analysis `/crops` (Stage 7):** top-15 crop rankings by production, area or yield; single-crop profile (KPIs, annual trend, seasons, top states and districts); yield comparison of 2–4 field crops with presets.
+- **Regional Comparison `/regions` (Stage 7):** state leaderboard filtered by crop, season and years; state detail with trend, seasons, top crops, paginated district table and the state's mapped rainfall profile; Shannon crop-diversity chart.
+- **Rainfall Analysis `/rainfall` (Stage 8):** IMD 1901–2015 annual rainfall with deviation from the long-period average, seasonal split, state ranking, and rainfall–yield correlations by season, crop or state, with the API's caveats shown in full.
+- **Data honesty in the UI:** source note on every chart; coconut never mixed with tonnes; 2015 left out of trend charts and growth figures and flagged elsewhere; the explorer's default year range ends at the last complete year (2014); bale-to-tonne conversion noted for fibre crops.
+
+### Fixes
+- **Tailwind setup.** The Stage 1 setup used `@tailwindcss/turbopack` and had no PostCSS config. It now uses the standard Tailwind 4 setup: `@tailwindcss/postcss` with `postcss.config.mjs`.
+- `npm run lint` ran `eslint` with no path; it is now `eslint .`.
+- `next.config.ts` sets `turbopack.root` to the `frontend/` folder, so Next.js does not pick the repository root as the project root.
+- Removed the Stage 1 placeholder page `src/app/page.tsx`; `/` is now the dashboard in `src/app/(app)/page.tsx`.
+
+### Dependencies
+- Added: `recharts` 3, `radix-ui`, `shadcn`, `class-variance-authority`, `cn`, `cmdk`, `tw-animate-css`, `next-themes`, `@hugeicons/react`, `@hugeicons/core-free-icons`, `server-only`.
+- Dev: added `@tailwindcss/postcss`, `openapi-typescript`; removed `@tailwindcss/turbopack`.
+- New scripts: `gen:api`, `typecheck`. New config: `components.json` (shadcn style `radix-nova`, base colour `neutral`, icon library Hugeicons).
+
+### Verified
+- `.venv/bin/python -m pytest backend/tests ml/tests -q` → 92 passed.
+- `cd frontend && npx tsc --noEmit` → 0 errors; `npx eslint .` → 0 problems.
+
+---
+
+## [Stage 5 fix: data correctness — units, summary crops, partial year] — 2026-12-01
+
+### Fixed
+- **Fibre crops were in bales but labelled as tonnes.** DES publishes cotton lint in bales of 170 kg and jute, mesta, jute & mesta and sannhemp in bales of 180 kg. Read as tonnes, India's 2010 cotton came to 27 Mt of lint (more than world output) and jute yielded 13 t/ha. `scripts/preprocess_data.py` now converts these crops to tonnes; cotton lint is 0.32 t/ha and jute 2.22 t/ha nationally (1997-2014). A new `Source_Production_Unit` column keeps the published unit. `datasets/raw/` is unchanged.
+- **Summary crops were double-counted.** `Total foodgrain`, `Pulses total` and `Oilseeds total` (880 records) repeat the crops they total. They are now flagged `crops.is_aggregate` and excluded from every cross-crop aggregate: overview, annual trends, seasons, state leaderboard, state detail, districts, diversity, seasonal correlations and crop rankings. They stay available as records and through their own crop-performance endpoint.
+- **The partial year 2015 leaked into statistics.** Partial years are now derived from the data (under half the median records per year). Crop performance CV, mean and min/max years use complete years only (Rice: CV 25.69% → 12.08%, minimum year 2015 → 1997). Correlations run over 1997-2014. YoY changes and indices that would compare against a partial year are `null`.
+- **Re-ingestion did not update changed values.** `ingest_agricultural_records` used `ON CONFLICT DO NOTHING`; it now upserts area, production, yield and units.
+
+### Added (API, additive only)
+- `top_states[].state_id`, `top_districts[].state_id` and `top_districts[].district_id` on crop performance; `state_id` on diversity items and on correlation `state[]` items.
+- `coverage.partial_years` and `coverage.aggregate_crop_records` on the overview; `excluded_partial_years` on rainfall correlations; `methodology.aggregate_crop_exclusion`; `crops[].is_aggregate` on metadata filters.
+- Alembic migration `002_crop_is_aggregate`; `ml/src/analytics/data_scope.py` (shared aggregate-crop filter and partial-year detection).
+- `backend/tests/test_data_correctness.py` (20 tests).
+
+### Changed numbers
+- National field-crop production 10,866,446,416 t → 10,357,696,686 t; aggregate yield 3.7211 → 3.6771 t/ha; analytics cover 241,416 of the 242,296 records and 121 of 124 crops.
+- Top crops by production: Cotton(lint) and Jute leave the top 10; Jowar and Groundnut enter.
+
+### Verified
+- `pytest backend/tests ml/tests -q` → 92 passed. Live API fuzz (7,281 requests): 0 5xx.
+
+---
+
+## [Stage 5 fix: zero and undefined denominators] — 2026-12-01
+
+### Fixed
+- **`GET /analytics/crops/{crop_id}/performance` returned 500 for 19 crops** whose national production sums to 0 (Apple, Cucumber, Litchi, ...): `national_share_pct` divided by that sum and raised `DivisionByZero`. The denominator is now wrapped in `NULLIF`, so the share is `null` (undefined), and `production_cv_pct` is `null` instead of a fabricated `0.0` when mean production is 0.
+- **`GET /analytics/rainfall/correlations` returned 500** for `scope=crop` and `scope=state` whenever no crop or state had enough paired observations (162 of 248 per-crop requests): the empty result frame had no columns to sort on. Results now keep their columns and come back as an empty list.
+- **Zero-variance correlations** (for example a constant yield series) are omitted, like pairs with too few observations, instead of being reported as `r = 0`.
+- **State rainfall `cv_pct`** is `null` instead of `0.0` when the mean is 0.
+- **Null aggregate yields sort last** in district (`sort_by=yield`) and crop-yield rankings.
+
+### Added
+- `backend/tests/test_zero_denominators.py` (9 tests): crop performance for every crop, null shares and CV for zero-production crops, empty correlation results, and unit tests for zero-variance and zero-mean inputs.
+- Root `pytest.ini` (`--import-mode=importlib`) so `pytest backend/tests ml/tests` runs in one command.
+
+### Verified
+- `pytest backend/tests ml/tests -q` → **72 passed**.
+- Live API fuzz of 7,281 requests (every crop, state, district, season, year, sort option, and the last pages): 5xx went from 219 to 0. The only 4xx responses (9) are deliberate invalid-input cases.
+
+---
+
 ## [Stage 5: FastAPI Backend & Analytics APIs] — 2026-11-26
 
 ### Added

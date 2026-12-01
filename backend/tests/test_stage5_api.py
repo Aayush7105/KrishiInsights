@@ -110,12 +110,16 @@ def test_overview_returns_real_database_coverage(client):
     coverage = body["coverage"]
     assert coverage["year_start"] == 1997
     assert coverage["year_end"] == 2015
-    assert coverage["total_records"] == 242296
-    assert coverage["field_crop_records"] == 240338
+    # DES summary crops (880 records of 3 crops) are left out of every total.
+    assert coverage["aggregate_crop_records"] == 880
+    assert coverage["total_records"] + coverage["aggregate_crop_records"] == 242296
+    assert coverage["field_crop_records"] == 239458
     assert coverage["coconut_records"] == 1958
+    assert coverage["field_crop_records"] + coverage["coconut_records"] == coverage["total_records"]
     assert coverage["state_count"] == 33
     assert coverage["district_count"] == 652
-    assert coverage["crop_count"] == 124
+    assert coverage["crop_count"] == 121
+    assert coverage["partial_years"] == [2015]
     assert coverage["season_count"] == 6
 
     field = body["field_crops"]
@@ -170,7 +174,7 @@ def test_annual_trends_are_consistent_and_flag_partial_year(client):
     assert summary["final_year"] == 2015
     assert summary["complete_period_end_year"] == 2014
     assert summary["partial_years"] == [2015]
-    assert summary["total_records"] == 240338
+    assert summary["total_records"] == 239458
     assert "partial reporting sample" in body["partial_year_note"]
 
 
@@ -492,7 +496,8 @@ def test_rainfall_correlations_include_caveats(client, scope):
     body = response.json()
 
     assert body["scope"] == scope
-    assert body["analysis_window"].startswith("1997-2015")
+    assert body["analysis_window"].startswith("1997-2014")
+    assert body["excluded_partial_years"] == [2015]
     assert any("causation" in caveat.lower() for caveat in body["caveats"])
     assert any("Irrigation" in caveat for caveat in body["caveats"])
 

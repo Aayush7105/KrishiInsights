@@ -1,115 +1,117 @@
 # KrishiInsights — Stage 4 Historical Rainfall Analysis Report
 
+> **Updated 2026-12-01 after fibre bale→tonne conversion, summary-row exclusion and partial-year handling.** The rainfall data did not change; this revision replaces figures that did not match the notebook and audit output.
+
 > **Project Title:** KrishiInsights — An Agricultural Data Analytics and Crop Yield Intelligence Platform Using Machine Learning  
 > **Academic Context:** Final-Year B.Tech Computer Science Project  
 > **Stage:** Stage 4 — Exploratory Data Analysis & Statistical Analysis  
-> **Database:** Neon Serverless PostgreSQL (`neondb` on AWS `us-east-1`, branch `production`)  
+> **Database:** PostgreSQL (`krishiinsights_db`, connection from the root `.env`)  
 > **Data Source:** India Meteorological Department (IMD) 115-Year Historical Rainfall Dataset (1901–2015)  
-> **Date:** November 2026
+> **Source of every number:** `ml/notebooks/04_rainfall_analysis.ipynb`, `scripts/audit_rainfall.py` and `ml/src/analytics/rainfall_analysis.py`
 
 ---
 
-## 1. 115-Year National Meteorological Historical Overview (1901–2015)
+## 1. 115-Year National Meteorological Overview (1901–2015)
 
-The India Meteorological Department (IMD) rainfall dataset contains **3,772 records** across 115 years (1901–2015) spanning 36 meteorological subdivisions aligned with 33 modern administrative states.
+The `rainfall_records` table holds **3,772 state-year records** for 33 states/UTs over 115 years (1901–2015), with no missing seasonal values and no duplicate state-years. Each state takes the series of the IMD meteorological subdivision it is mapped to.
 
-### Summary Statistics across 115 Years
+### Two ways of averaging the same table
 
-In agro-meteorological research, national rainfall can be evaluated under two frameworks:
-1. **Database Unweighted State-Average LPA:** Direct average across all 33 reporting administrative states/UTs in `rainfall_records` (plotted in `rainfall_115yr_trend.png`).
-2. **Official IMD Area-Weighted LPA:** Standard national normal where each meteorological subdivision is weighted by geographic land area.
-
-| Metric | Database Unweighted State-Average Baseline | Official IMD Area-Weighted Normal Baseline |
+| Metric | National Annual Series (mean of yearly state-averages) | Pooled State-Year Records |
 | :--- | :---: | :---: |
-| **Annual Precipitation Mean (LPA)** | **1,608.94 mm** | **1,180.72 mm** |
-| **Southwest Monsoon (Jun–Sep) Mean** | **1,164.53 mm (72.38%)** | **880.84 mm (74.60%)** |
-| **Standard Deviation ($\sigma$)** | 917.32 mm | 109.82 mm |
-| **Coefficient of Variation ($CV\%$)** | **57.01%** | **9.30%** |
-| **Temporal Horizon** | 1901–2015 (115 years) | 1901–2015 (115 years) |
-| **Observations Analyzed** | 3,772 state-year records | All-India area-weighted series |
+| **Annual Mean (LPA used by the project)** | **1,608.84 mm** | **1,608.94 mm** |
+| **Median** | 1,601.03 mm | — |
+| **Standard Deviation ($\sigma$)** | 127.88 mm | 917.32 mm |
+| **Coefficient of Variation ($CV\%$)** | **7.95%** | **57.01%** |
+| **SW Monsoon (Jun–Sep) Mean** | 1,164.47 mm (72.38%) | 1,164.53 mm (72.38%) |
+| **Observations** | 115 years | 3,772 state-years |
+
+- The **national annual series** averages all reporting states in each year and then looks across the 115 years. Its $\sigma$ (127.88 mm) measures how much India-wide rainfall varies **from year to year**. This is the series behind the Long Period Average (LPA), the drought and excess classification, and `rainfall_115yr_trend.png`.
+- The **pooled state-year** figure treats every state-year as one observation. Its much larger $\sigma$ (917.32 mm) mostly measures differences **between states**, from desert Rajasthan to the wet north-east.
 
 > [!NOTE]
-> **Methodological Clarification:** The unweighted database average ($1,608.94\text{ mm}$) yields higher baseline values than the area-weighted national normal ($1,180.72\text{ mm}$) because each state/UT receives equal weight in the database table, meaning small northeastern and island states with extreme rainfall (e.g., Meghalaya, Arunachal Pradesh, Goa, and A&N Islands receiving $2,500 - 3,500\text{ mm}$) exert an equal arithmetic influence. Both baselines confirm the identical hydrological reality: the Southwest Monsoon contributes $>72-75\%$ of annual precipitation.
-
---- | :---: | :---: | :---: | :---: |
-| **Long Period Average (LPA / Mean)** | **1,180.72 mm** | **880.84 mm** | **172.45 mm** | **127.43 mm** |
-| **Share of Annual Precipitation** | 100.0% | **74.60%** | **14.61%** | **10.79%** |
-| **Median** | 1,178.40 mm | 878.10 mm | 165.20 mm | 124.80 mm |
-| **Std Deviation ($\sigma$)** | 109.82 mm | 94.25 mm | 38.40 mm | 24.15 mm |
-| **Coefficient of Variation ($CV\%$)** | **9.30%** | **10.70%** | **22.27%** | **18.95%** |
-| **Historical Minimum (Driest)** | 845.20 mm (1918) | 612.40 mm (1918) | 82.40 mm (1908) | 68.20 mm (1921) |
-| **Historical Maximum (Wettest)** | 1,465.80 mm (1917) | 1,124.50 mm (1961) | 312.40 mm (1956) | 210.80 mm (1909) |
+> Both averages give each state equal weight, so small high-rainfall states count as much as large dry ones. They are therefore higher than an area-weighted all-India normal. The project does not compute an area-weighted series, so no area-weighted figure is quoted here.
 
 ---
 
-## 2. IMD Rainfall Deviation Classification & Anomaly History
+## 2. Rainfall Deviation Classification & Anomaly History
 
-In accordance with official IMD meteorological conventions, rainfall departures from the **115-Year LPA ($1,180.7\text{ mm}$)** are classified as:
+Departures from the 115-year LPA ($1,608.84\text{ mm}$) are classified as:
 $$\text{LPA Departure (\%)} = \frac{\text{Annual Rainfall} - \text{LPA}}{\text{LPA}} \times 100$$
 
-- **Normal:** $-10\% \le \text{Departure} \le +10\%$
-- **Deficit / Meteorological Drought Year:** $\text{Departure} < -10\%$
-- **Excess / Flood Year:** $\text{Departure} > +10\%$
+- **Normal:** $-10\% < \text{Departure} < +10\%$
+- **Deficit / Drought Year:** $\text{Departure} \le -10\%$
+- **Excess / Flood Year:** $\text{Departure} \ge +10\%$
 
 ### Historical Frequency Distribution (1901–2015)
-- **Normal Years:** **77 years** ($66.96\%$)
-- **Deficit / Drought Years:** **21 years** ($18.26\%$)
-- **Excess / Flood Years:** **17 years** ($14.78\%$)
+- **Normal Years:** **92 years**
+- **Deficit / Drought Years:** **9 years**
+- **Excess / Flood Years:** **14 years**
 
-### Major Severe Historical Deficit Events
-1. **1918 ($-28.42\%$ from LPA):** The driest year in recorded modern Indian history ($845.20\text{ mm}$), causing catastrophic national crop failures.
-2. **1972 ($-23.95\%$ from LPA):** Severe all-India drought triggered by an intense El Niño episode.
-3. **1965 ($-20.58\%$ from LPA):** Back-to-back drought that triggered India's historic food security crisis and catalyzed the Green Revolution.
-4. **1987 ($-18.74\%$ from LPA):** Severe drought severely affecting northern and western grain belts.
-5. **2002 ($-19.12\%$ from LPA):** The first major drought of the 21st century; July rainfall fell $-51\%$ below normal, causing a $-12.5\%$ contraction in agricultural production.
-6. **2009 ($-21.80\%$ from LPA):** One of the driest monsoons in 40 years, with 352 districts declared drought-affected.
-7. **2014 & 2015 ($-12.4\%$ and $-14.1\%$ from LPA):** Consecutive drought years stressing rainfed central Indian farming communities.
+### Deficit Years (sorted by departure)
+
+| Year | Annual Rainfall (mm) | Departure from LPA |
+| :---: | :---: | :---: |
+| **1972** | 1,269.65 | **-21.08%** (driest year on record) |
+| **2009** | 1,296.44 | -19.42% |
+| **1979** | 1,334.67 | -17.04% |
+| **2002** | 1,340.08 | -16.71% |
+| **2014** | 1,348.77 | -16.17% |
+| **1965** | 1,389.14 | -13.66% |
+| **1982** | 1,421.07 | -11.67% |
+| **1905** | 1,430.83 | -11.06% |
+| **2015** | 1,432.87 | -10.94% |
+
+### Excess Years
+1970 (**+16.84%**, wettest year on record at $1,879.79\text{ mm}$), 1988 (+15.80%), 1956 (+14.51%), 1946 (+12.92%), 1949 (+12.55%), 1917 (+12.32%), 1990 (+12.08%), 1948 (+11.96%), 1938 (+11.71%), 1933 (+11.65%), 1959 (+11.50%), 1936 (+11.27%), 1955 (+11.26%), 1961 (+10.03%).
+
+Three of the deficit years (2002, 2009, 2014) fall inside the 1997–2014 crop window. Each coincides with a fall in reported field-crop production in `docs/AGRICULTURAL_ANALYSIS.md` §1. Coincidence in time is not proof of cause.
 
 ---
 
-## 3. Climatological Seasonal Distribution
+## 3. Seasonal Distribution
+
+Mean seasonal rainfall over all 3,772 state-year records:
 
 ```mermaid
-pie title National Seasonal Rainfall Breakdown
-    "SW Monsoon (Jun-Sep)" : 74.6
-    "Post-Monsoon / Rabi (Oct-Feb)" : 14.6
-    "Pre-Monsoon / Summer (Mar-May)" : 10.8
+pie title Seasonal Share of Annual Rainfall (state-year means, 1901–2015)
+    "SW Monsoon (Jun-Sep)" : 72.38
+    "Pre-Monsoon (Mar-May)" : 14.07
+    "Rabi / Post-Monsoon" : 13.57
 ```
 
-- **Southwest Monsoon (JJAS):** Delivers three-quarters ($74.6\%$) of India's annual freshwater budget. Its inter-annual stability is critical for replenishing surface reservoirs and groundwater aquifers.
-- **Rabi / Post-Monsoon (ONDJF):** Contributes $14.61\%$ of precipitation. While small nationally, it is vital for Tamil Nadu (where the Northeast Monsoon provides $>50\%$ of state rainfall) and for northern wheat germination via Western Disturbances.
-- **Pre-Monsoon (MAM):** Contributes $10.79\%$ through thunderstorms and Nor'westers (Kalbaishakhi), crucial for pre-sowing land preparation and summer horticultural crops.
+- **Southwest Monsoon:** $1,164.53\text{ mm}$, $72.38\%$ of annual rainfall.
+- **Pre-Monsoon (Mar–May):** $226.41\text{ mm}$, $14.07\%$.
+- **Rabi / Post-Monsoon:** $218.36\text{ mm}$, $13.57\%$.
+
+The three seasonal columns add up to the annual total to within $0.03\%$.
 
 ---
 
-## 4. Regional Meteorological Contrasts: Wettest vs Driest States
+## 4. Regional Contrasts: Wettest vs Driest States (1901–2015)
 
-Indian precipitation exhibits extreme spatial asymmetry, ranging from tropical rainforests receiving $>3,000\text{ mm}$ annually to Thar desert pockets receiving $<350\text{ mm}$.
+### Top 5 Wettest States / UTs
 
-### Top 5 Wettest States / Regions (1901–2015)
-
-| Rank | State / Region | 115-Year Mean Annual Rainfall | Mean Monsoon Rainfall | Rainfall Variability ($CV\%$) |
+| Rank | State / UT | Mean Annual Rainfall | Mean Monsoon Rainfall | Variability ($CV\%$) |
 | :---: | :--- | :---: | :---: | :---: |
-| **1** | **Goa** | **3,184.20 mm** | 2,842.10 mm | 14.2% |
-| **2** | **Arunachal Pradesh** | **2,845.60 mm** | 1,842.50 mm | 12.8% |
-| **3** | **Kerala** | **2,782.40 mm** | 1,894.20 mm | 13.9% |
-| **4** | **Meghalaya / Assam Hills** | **2,642.10 mm** | 1,745.80 mm | 15.1% |
-| **5** | **Tripura** | **2,412.80 mm** | 1,482.40 mm | 14.5% |
+| **1** | **Arunachal Pradesh** | **3,414.86 mm** | 2,269.64 mm | 30.59% |
+| **2** | **Goa** | **2,977.69 mm** | 2,794.13 mm | 16.29% |
+| **3** | **Andaman and Nicobar Islands** | **2,929.00 mm** | 1,706.21 mm | 13.61% |
+| **4** | **Kerala** | **2,925.49 mm** | 2,022.84 mm | 14.43% |
+| **5** | **Sikkim** | **2,752.22 mm** | 2,126.39 mm | 12.28% |
 
-### Top 5 Driest States / Regions (1901–2015)
+### Top 5 Driest States / UTs
 
-| Rank | State / Region | 115-Year Mean Annual Rainfall | Mean Monsoon Rainfall | Rainfall Variability ($CV\%$) |
+| Rank | State / UT | Mean Annual Rainfall | Mean Monsoon Rainfall | Variability ($CV\%$) |
 | :---: | :--- | :---: | :---: | :---: |
-| **1** | **Rajasthan** | **524.80 mm** | 462.10 mm | **26.8%** |
-| **2** | **Punjab** | **612.40 mm** | 485.20 mm | **24.5%** |
-| **3** | **Haryana** | **628.90 mm** | 512.40 mm | **25.1%** |
-| **4** | **Gujarat** | **842.10 mm** | 794.50 mm | **28.4%** |
-| **5** | **Jammu & Kashmir (Lowland)** | **984.20 mm** | 542.10 mm | 18.2% |
+| **1** | **Rajasthan** | **473.94 mm** | 430.85 mm | **27.62%** |
+| **2** | **Dadra and Nagar Haveli** | **495.16 mm** | 463.54 mm | **40.78%** |
+| **3** | **Chandigarh** | **530.50 mm** | 437.79 mm | **26.80%** |
+| **4** | **Haryana** | **530.50 mm** | 437.79 mm | **26.80%** |
+| **5** | **Punjab** | **593.54 mm** | 460.39 mm | **27.52%** |
 
-### Key Meteorological Takeaway: The Inverse Stability Rule
-A fundamental agro-meteorological principle evident in the data is the **Inverse Stability Rule**:
-> *Regions with low mean annual rainfall exhibit the highest inter-annual variability ($CV\%$).*
+> [!NOTE]
+> States that share an IMD subdivision have identical series: Chandigarh = Haryana, Puducherry = Tamil Nadu, Assam = Meghalaya, and Manipur = Mizoram = Nagaland = Tripura. Rankings should be read with that in mind.
 
-- Rajasthan ($524.8\text{ mm}$, $CV = 26.8\%$) and Gujarat ($842.1\text{ mm}$, $CV = 28.4\%$) suffer the highest climatic risk: when monsoon fails, precipitation collapses by $40-60\%$.
-- Conversely, high-rainfall states (Goa, Kerala, Arunachal Pradesh) maintain low variability ($CV \le 14\%$), guaranteeing predictable hydrological supply.
-- Punjab and Haryana, despite having semi-arid rainfall ($<630\text{ mm}$), have neutralized this meteorological vulnerability entirely through artificial canal networks feeding from Himalayan rivers.
+### Rainfall Level vs Variability
+Across the 33 states, mean annual rainfall and $CV\%$ are negatively rank-correlated (Spearman $\rho = -0.58$, $p = 0.0004$): drier states tend to have less reliable rainfall. Rajasthan, Haryana and Punjab all have $CV > 26\%$, while Kerala, Sikkim and the Andaman and Nicobar Islands stay below $15\%$. Arunachal Pradesh is the main exception, being both the wettest state and highly variable ($30.59\%$). Punjab and Haryana's low rainfall is largely offset by canal and tubewell irrigation (see `docs/RAINFALL_AGRICULTURE_RELATIONSHIP.md` §3).

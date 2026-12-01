@@ -61,6 +61,16 @@ SUBDIVISION_TO_STATES = {
     'UTTARAKHAND': ['Uttarakhand']
 }
 
+# DES reports these fibre crops in bales, not tonnes: cotton lint in bales of 170 kg,
+# jute, mesta and sannhemp in bales of 180 kg.
+BALE_WEIGHT_KG = {
+    'Cotton(lint)': 170,
+    'Jute': 180,
+    'Mesta': 180,
+    'Jute & mesta': 180,
+    'Sannhamp': 180,
+}
+
 def clean_crop_data(raw_crop_path):
     print("--- 1. Loading and Inspecting Raw Crop Data ---")
     df = pd.read_csv(raw_crop_path)
@@ -116,22 +126,28 @@ def clean_crop_data(raw_crop_path):
     df_clean = df[valid_mask].copy()
     print(f"Records retained after filtering non-positive area and missing production: {len(df_clean):,}")
 
-    # Document unit distinctions: Coconut is measured in nuts, others in Tonnes
+    # Coconut is reported in nuts and every other crop in tonnes, except the fibre crops that
+    # DES reports in bales (BALE_WEIGHT_KG); those are converted to tonnes below.
     is_coconut = df_clean['Crop'].astype(str).str.contains('Coconut', case=False, na=False)  # type: ignore
     df_clean['Area_Unit'] = 'Hectares'
     df_clean['Production_Unit'] = np.where(is_coconut, 'Number of Nuts', 'Tonnes')
     df_clean['Yield_Unit'] = np.where(is_coconut, 'Nuts/Hectare', 'Tonnes/Hectare')
 
-    # Calculate Yield = Production / Area
-    df_clean['Yield'] = df_clean['Production'] / df_clean['Area']
-
-    # Quality check / Outlier handling:
-    # For non-coconut crops, yields over 200 tonnes/hectare are extreme measurement/reporting anomalies
-    # (even high-yield sugarcane rarely exceeds 120-150 t/ha).
-    non_coco_anomalies = (~is_coconut) & (df_clean['Yield'] > 200)
-    anomaly_count = non_coco_anomalies.sum()
-    print(f"Outlier non-coconut records with Yield > 200 Tonnes/Ha removed: {anomaly_count}")
+    # Yields over 200 per hectare are reporting anomalies (even sugarcane rarely exceeds
+    # 120-150 t/ha). The screen runs on the source units, before the bale conversion.
+    source_yield = df_clean['Production'] / df_clean['Area']
+    non_coco_anomalies = (~is_coconut) & (source_yield > 200)
+    print(f"Outlier non-coconut records with Yield > 200 per hectare removed: {non_coco_anomalies.sum()}")
     df_clean = df_clean[~non_coco_anomalies].copy()
+
+    bale_kg = df_clean['Crop'].map(BALE_WEIGHT_KG)
+    is_baled = bale_kg.notna()
+    df_clean['Source_Production_Unit'] = df_clean['Production_Unit']
+    df_clean.loc[is_baled, 'Source_Production_Unit'] = 'Bales of ' + bale_kg[is_baled].astype(int).astype(str) + ' kg'
+    df_clean.loc[is_baled, 'Production'] = df_clean.loc[is_baled, 'Production'] * bale_kg[is_baled] / 1000
+    print(f"Fibre records converted from bales to tonnes: {is_baled.sum():,}")
+
+    df_clean['Yield'] = df_clean['Production'] / df_clean['Area']
 
     # Round yield and area for clarity
     df_clean['Yield'] = df_clean['Yield'].round(4)

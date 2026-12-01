@@ -163,14 +163,15 @@ def test_neon_agricultural_summary_statistics():
     stats = calculate_overall_summary_statistics()
 
     assert "metadata" in stats
-    assert stats["metadata"]["total_records"] == 242296
+    # Excludes the 880 records of the 3 DES summary crops (Total foodgrain, ...).
+    assert stats["metadata"]["total_records"] == 241416
     assert stats["metadata"]["num_states"] == 33
-    assert stats["metadata"]["num_crops"] == 124
+    assert stats["metadata"]["num_crops"] == 121
     assert stats["metadata"]["min_year"] == 1997
     assert stats["metadata"]["max_year"] == 2015
 
     # Check field crops count
-    assert stats["field_crops"]["count"] == 240338
+    assert stats["field_crops"]["count"] == 239458
     # Check coconut count
     assert stats["coconut"]["count"] == 1958
 

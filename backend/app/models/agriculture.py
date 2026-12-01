@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Float, ForeignKey, DateTime, JSON, UniqueConstraint, func
+    Boolean, Column, Integer, String, Float, ForeignKey, DateTime, JSON, UniqueConstraint, false, func
 )
 from sqlalchemy.orm import relationship
 from app.database.base import Base
@@ -44,6 +44,8 @@ class Crop(Base):
     id = Column(Integer, primary_key=True, index=True)
     crop_name = Column(String(100), unique=True, nullable=False, index=True)
     crop_category = Column(String(50), nullable=True, index=True)
+    # Summary rows such as "Total foodgrain" that DES reports alongside the crops they sum.
+    is_aggregate = Column(Boolean, nullable=False, default=False, server_default=false())
 
     agricultural_records = relationship("AgriculturalRecord", back_populates="crop")
 

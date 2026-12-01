@@ -6,14 +6,15 @@ Provides comprehensive single-crop and multi-crop comparative analytics from Neo
 from typing import Dict, Any, List, Optional
 import pandas as pd
 import numpy as np
+from ml.src.analytics.data_scope import NON_AGGREGATE_CROP_FILTER, get_partial_years
 from ml.src.database.connection import run_query
 
 def get_crop_historical_profile(crop_name: str, top_limit: int = 5) -> Dict[str, Any]:
     """
     Computes deep statistical profile for a single crop over 1997-2015:
     - Annual production, area, and aggregate yield
-    - Max and min production years
-    - Production variability (Coefficient of Variation)
+    - Max and min production years (complete reporting years only)
+    - Production variability (Coefficient of Variation, complete reporting years only)
     - Top producing states and districts
     - Seasonal production split
 
@@ -41,26 +42,33 @@ def get_crop_historical_profile(crop_name: str, top_limit: int = 5) -> Dict[str,
     if trend_df.empty:
         raise ValueError(f"Crop '{crop_name}' not found in database.")
 
-    # 2. Key extremes & variability
-    max_row = trend_df.loc[trend_df["production"].idxmax()]
-    min_row = trend_df.loc[trend_df["production"].idxmin()]
-    mean_prod = trend_df["production"].mean()
-    std_prod = trend_df["production"].std()
-    cv_prod = (std_prod / mean_prod * 100) if mean_prod > 0 else 0.0
+    # 2. Extremes and variability over complete reporting years only
+    partial_years = get_partial_years()
+    complete = trend_df[~trend_df["year"].isin(partial_years)]
+    if complete.empty:
+        max_row = min_row = None
+        mean_prod = cv_prod = np.nan
+    else:
+        max_row = complete.loc[complete["production"].idxmax()]
+        min_row = complete.loc[complete["production"].idxmin()]
+        mean_prod = complete["production"].mean()
+        std_prod = complete["production"].std()
+        cv_prod = (std_prod / mean_prod * 100) if mean_prod > 0 else np.nan
 
     # 3. Top producing states
     state_sql = """
         SELECT 
+            s.id as state_id,
             s.state_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
             ROUND(SUM(a.area)::numeric, 2) as total_area,
             ROUND((SUM(a.production) / NULLIF(SUM(a.area), 0))::numeric, 4) as aggregate_yield,
-            ROUND((SUM(a.production) * 100.0 / (SELECT SUM(a2.production) FROM agricultural_records a2 JOIN crops c2 ON a2.crop_id = c2.id WHERE c2.crop_name = :crop_name))::numeric, 2) as national_share_pct
+            ROUND((SUM(a.production) * 100.0 / NULLIF((SELECT SUM(a2.production) FROM agricultural_records a2 JOIN crops c2 ON a2.crop_id = c2.id WHERE c2.crop_name = :crop_name), 0))::numeric, 2) as national_share_pct
         FROM agricultural_records a
         JOIN crops c ON a.crop_id = c.id
         JOIN states s ON a.state_id = s.id
         WHERE c.crop_name = :crop_name
-        GROUP BY s.state_name
+        GROUP BY s.id, s.state_name
         ORDER BY total_production DESC
         LIMIT :limit;
     """
@@ -69,7 +77,9 @@ def get_crop_historical_profile(crop_name: str, top_limit: int = 5) -> Dict[str,
     # 4. Top producing districts (composite state + district)
     dist_sql = """
         SELECT 
+            s.id as state_id,
             s.state_name,
+            d.id as district_id,
             d.district_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
             ROUND(SUM(a.area)::numeric, 2) as total_area,
@@ -79,7 +89,7 @@ def get_crop_historical_profile(crop_name: str, top_limit: int = 5) -> Dict[str,
         JOIN states s ON a.state_id = s.id
         JOIN districts d ON a.district_id = d.id
         WHERE c.crop_name = :crop_name
-        GROUP BY s.state_name, d.district_name
+        GROUP BY s.id, s.state_name, d.id, d.district_name
         ORDER BY total_production DESC
         LIMIT :limit;
     """
@@ -107,10 +117,11 @@ def get_crop_historical_profile(crop_name: str, top_limit: int = 5) -> Dict[str,
         "production_unit": trend_df.iloc[0]["production_unit"],
         "yield_unit": trend_df.iloc[0]["yield_unit"],
         "annual_trend": trend_df,
-        "max_production_year": int(max_row["year"]),
-        "max_production": float(max_row["production"]),
-        "min_production_year": int(min_row["year"]),
-        "min_production": float(min_row["production"]),
+        "partial_years": partial_years,
+        "max_production_year": int(max_row["year"]) if max_row is not None else None,
+        "max_production": float(max_row["production"]) if max_row is not None else None,
+        "min_production_year": int(min_row["year"]) if min_row is not None else None,
+        "min_production": float(min_row["production"]) if min_row is not None else None,
         "mean_annual_production": round(float(mean_prod), 2),
         "production_cv_pct": round(float(cv_prod), 2),
         "top_states": top_states_df,
@@ -157,7 +168,7 @@ def get_top_crops_rankings(
                 COUNT(*) as observations
             FROM agricultural_records a
             JOIN crops c ON a.crop_id = c.id
-            WHERE a.yield_unit = 'Tonnes/Hectare' {category_clause}
+            WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER} {category_clause}
             GROUP BY c.id, c.crop_name, c.crop_category, a.production_unit
             HAVING COUNT(*) >= :min_obs
             ORDER BY total_production DESC
@@ -176,7 +187,7 @@ def get_top_crops_rankings(
                 COUNT(*) as observations
             FROM agricultural_records a
             JOIN crops c ON a.crop_id = c.id
-            WHERE a.yield_unit = 'Tonnes/Hectare' {category_clause}
+            WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER} {category_clause}
             GROUP BY c.id, c.crop_name, c.crop_category, a.yield_unit
             HAVING COUNT(*) >= :min_obs
             ORDER BY total_area DESC
@@ -195,10 +206,10 @@ def get_top_crops_rankings(
                 COUNT(*) as observations
             FROM agricultural_records a
             JOIN crops c ON a.crop_id = c.id
-            WHERE a.yield_unit = 'Tonnes/Hectare' {category_clause}
+            WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER} {category_clause}
             GROUP BY c.id, c.crop_name, c.crop_category, a.yield_unit
             HAVING COUNT(*) >= :min_obs
-            ORDER BY aggregate_yield DESC
+            ORDER BY aggregate_yield DESC NULLS LAST
             LIMIT :limit;
         """
     return run_query(sql, params)
@@ -212,11 +223,12 @@ def get_crop_growth_and_decline_rankings(
     """
     Computes percentage change between early historical baseline (1997-1999)
     and recent period (2013-2015) using 3-year smoothed windows to avoid single-year anomalies.
+    Partial reporting years are left out of both windows.
     Returns:
     - 'growth' / 'fastest_growing': Top crops with highest production expansion
     - 'decline' / 'declining': Top crops with highest production contraction
     """
-    sql = """
+    sql = f"""
         WITH base_period AS (
             SELECT 
                 c.crop_name,
@@ -227,6 +239,8 @@ def get_crop_growth_and_decline_rankings(
             JOIN crops c ON a.crop_id = c.id
             WHERE a.year >= :base_start AND a.year <= :base_end
               AND a.yield_unit = 'Tonnes/Hectare'
+              AND {NON_AGGREGATE_CROP_FILTER}
+              AND a.year <> ALL(:partial_years)
             GROUP BY c.crop_name, c.crop_category
             HAVING COUNT(*) >= :min_obs
         ),
@@ -239,6 +253,8 @@ def get_crop_growth_and_decline_rankings(
             JOIN crops c ON a.crop_id = c.id
             WHERE a.year >= :rec_start AND a.year <= :rec_end
               AND a.yield_unit = 'Tonnes/Hectare'
+              AND {NON_AGGREGATE_CROP_FILTER}
+              AND a.year <> ALL(:partial_years)
             GROUP BY c.crop_name
             HAVING COUNT(*) >= :min_obs
         )
@@ -258,7 +274,8 @@ def get_crop_growth_and_decline_rankings(
         "base_end": base_window[1],
         "rec_start": recent_window[0],
         "rec_end": recent_window[1],
-        "min_obs": min_observations
+        "min_obs": min_observations,
+        "partial_years": get_partial_years(),
     }
     df = run_query(sql, params)
     growth_df = df.sort_values(by="pct_change", ascending=False).head(limit).reset_index(drop=True)

@@ -11,6 +11,7 @@ from scipy import stats
 
 sys.path.insert(0, ".")
 from ml.src.database.connection import run_query
+from ml.src.analytics.data_scope import NON_AGGREGATE_CROP_FILTER, get_partial_years
 from ml.src.analytics.agricultural_eda import (
     calculate_overall_summary_statistics,
     get_annual_production_trends,
@@ -30,7 +31,7 @@ def run_statistical_audit():
     # 1. DATA INTEGRITY & GRANULARITY INVARIANT CHECKS
     # ---------------------------------------------------------
     print("\n--- 1. Data Integrity & Granularity Invariant Checks ---")
-    invariants_sql = """
+    invariants_sql = f"""
         SELECT 
             COUNT(*) as total_records,
             COUNT(*) FILTER (WHERE area IS NULL OR area <= 0) as invalid_area_count,
@@ -39,7 +40,8 @@ def run_statistical_audit():
             COUNT(*) FILTER (WHERE yield_unit = 'Tonnes/Hectare') as field_crops_count,
             COUNT(*) FILTER (WHERE yield_unit = 'Nuts/Hectare') as coconut_count,
             COUNT(*) FILTER (WHERE yield_unit NOT IN ('Tonnes/Hectare', 'Nuts/Hectare')) as unknown_unit_count
-        FROM agricultural_records;
+        FROM agricultural_records a
+        WHERE {NON_AGGREGATE_CROP_FILTER};
     """
     inv_df = run_query(invariants_sql)
     print(inv_df.to_string(index=False))
@@ -58,18 +60,28 @@ def run_statistical_audit():
     else:
         print("[FAIL] Potential double counting found:", dc_df)
 
+    summary_rows = run_query("""
+        SELECT c.crop_name, COUNT(*) AS records
+        FROM agricultural_records a JOIN crops c ON a.crop_id = c.id
+        WHERE c.is_aggregate
+        GROUP BY c.crop_name ORDER BY c.crop_name;
+    """)
+    print("DES summary-row crops flagged is_aggregate (excluded from every aggregate below):")
+    print(summary_rows.to_string(index=False))
+    print(f"Partial reporting years (excluded from trend statistics): {get_partial_years()}")
+
     # ---------------------------------------------------------
     # 2. YIELD METHODOLOGY & AGGREGATION AUDIT
     # ---------------------------------------------------------
     print("\n--- 2. Yield Methodology & Aggregation Comparison ---")
-    yield_compare_sql = """
+    yield_compare_sql = f"""
         SELECT 
             year,
             ROUND((SUM(production) / SUM(area))::numeric, 4) as aggregate_yield_tonnes_ha,
             ROUND(AVG(yield_amount)::numeric, 4) as unweighted_mean_yield,
             ROUND((AVG(yield_amount) - (SUM(production) / SUM(area)))::numeric, 4) as distortion_bias
-        FROM agricultural_records
-        WHERE yield_unit = 'Tonnes/Hectare' AND year IN (1997, 2002, 2008, 2013)
+        FROM agricultural_records a
+        WHERE yield_unit = 'Tonnes/Hectare' AND year IN (1997, 2002, 2008, 2013) AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY year
         ORDER BY year;
     """
@@ -79,15 +91,15 @@ def run_statistical_audit():
     # ---------------------------------------------------------
     # 3. EXACT ANNUAL TRENDS FROM NEON
     # ---------------------------------------------------------
-    print("\n--- 3. Exact Annual Historical Trajectory from Neon (Tonnes/Ha) ---")
+    print("\n--- 3. Exact Annual Historical Trajectory (Tonnes/Ha) ---")
     py_trends = get_annual_production_trends(unit_filter="Tonnes/Hectare")
-    print(py_trends[["year", "total_production", "total_area", "aggregate_yield", "production_yoy_pct", "yield_yoy_pct"]].to_string(index=False))
+    print(py_trends[["year", "total_production", "total_area", "aggregate_yield", "production_yoy_pct", "yield_yoy_pct", "is_partial_year"]].to_string(index=False))
 
     # ---------------------------------------------------------
     # 4. INDEPENDENT SQL TOP CROPS RANKINGS AUDIT
     # ---------------------------------------------------------
     print("\n--- 4. Top Crops Rankings: Independent SQL vs Python Module ---")
-    sql_top_crops = run_query("""
+    sql_top_crops = run_query(f"""
         SELECT 
             c.crop_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
@@ -95,7 +107,7 @@ def run_statistical_audit():
             ROUND((SUM(a.production) / SUM(a.area))::numeric, 4) as aggregate_yield
         FROM agricultural_records a
         JOIN crops c ON a.crop_id = c.id
-        WHERE a.yield_unit = 'Tonnes/Hectare'
+        WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY c.crop_name
         HAVING COUNT(*) >= 100
         ORDER BY total_production DESC
@@ -103,13 +115,13 @@ def run_statistical_audit():
     """)
     py_top_crops = get_top_crops_rankings(metric="production", limit=10)
 
-    print("Actual Top 10 by Production from Neon:")
+    print("Actual Top 10 by Production:")
     print(sql_top_crops.to_string(index=False))
     match_top = bool(np.all(sql_top_crops["crop_name"].to_numpy() == py_top_crops["crop_name"].to_numpy()))
-    print(f"[PASS] Top 10 Crop ordering and values match 100%: {match_top}")
+    print(f"[{'PASS' if match_top else 'FAIL'}] Top 10 crop ordering matches the Python module: {match_top}")
 
     # Top by Area
-    sql_top_area = run_query("""
+    sql_top_area = run_query(f"""
         SELECT 
             c.crop_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
@@ -117,17 +129,17 @@ def run_statistical_audit():
             ROUND((SUM(a.production) / SUM(a.area))::numeric, 4) as aggregate_yield
         FROM agricultural_records a
         JOIN crops c ON a.crop_id = c.id
-        WHERE a.yield_unit = 'Tonnes/Hectare'
+        WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY c.crop_name
         HAVING COUNT(*) >= 100
         ORDER BY total_area DESC
         LIMIT 10;
     """)
-    print("\nActual Top 10 by Area from Neon:")
+    print("\nActual Top 10 by Area:")
     print(sql_top_area.to_string(index=False))
 
     # Top by Yield
-    sql_top_yield = run_query("""
+    sql_top_yield = run_query(f"""
         SELECT 
             c.crop_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
@@ -135,20 +147,20 @@ def run_statistical_audit():
             ROUND((SUM(a.production) / SUM(a.area))::numeric, 4) as aggregate_yield
         FROM agricultural_records a
         JOIN crops c ON a.crop_id = c.id
-        WHERE a.yield_unit = 'Tonnes/Hectare'
+        WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY c.crop_name
         HAVING COUNT(*) >= 100
         ORDER BY aggregate_yield DESC
         LIMIT 10;
     """)
-    print("\nActual Top 10 by Yield from Neon:")
+    print("\nActual Top 10 by Yield:")
     print(sql_top_yield.to_string(index=False))
 
     # ---------------------------------------------------------
     # 5. STATE-WISE PERFORMANCE FROM NEON
     # ---------------------------------------------------------
-    print("\n--- 5. Top 10 States by Production from Neon ---")
-    sql_states = run_query("""
+    print("\n--- 5. Top 10 States by Production ---")
+    sql_states = run_query(f"""
         SELECT 
             s.state_name,
             ROUND(SUM(a.production)::numeric, 2) as total_production,
@@ -158,7 +170,7 @@ def run_statistical_audit():
             COUNT(DISTINCT a.district_id) as distinct_districts
         FROM agricultural_records a
         JOIN states s ON a.state_id = s.id
-        WHERE a.yield_unit = 'Tonnes/Hectare'
+        WHERE a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY s.state_name
         ORDER BY total_production DESC
         LIMIT 10;
@@ -168,8 +180,8 @@ def run_statistical_audit():
     # ---------------------------------------------------------
     # 6. SEASONAL BREAKDOWN FROM NEON
     # ---------------------------------------------------------
-    print("\n--- 6. Seasonal Performance Breakdown from Neon ---")
-    seasonal_sql = """
+    print("\n--- 6. Seasonal Performance Breakdown ---")
+    seasonal_sql = f"""
         SELECT 
             season,
             COUNT(*) as record_count,
@@ -178,8 +190,8 @@ def run_statistical_audit():
             ROUND((SUM(production) / SUM(area))::numeric, 4) as aggregate_yield,
             ROUND((SUM(production) * 100.0 / SUM(SUM(production)) OVER())::numeric, 2) as prod_share_pct,
             ROUND((SUM(area) * 100.0 / SUM(SUM(area)) OVER())::numeric, 2) as area_share_pct
-        FROM agricultural_records
-        WHERE yield_unit = 'Tonnes/Hectare'
+        FROM agricultural_records a
+        WHERE yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY season
         ORDER BY total_production DESC;
     """

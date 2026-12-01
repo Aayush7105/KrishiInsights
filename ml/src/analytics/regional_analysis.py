@@ -7,6 +7,7 @@ Strictly preserves composite (state, district) identity to prevent district name
 from typing import Dict, Any, List, Optional, Tuple
 import pandas as pd
 import numpy as np
+from ml.src.analytics.data_scope import NON_AGGREGATE_CROP_FILTER
 from ml.src.database.connection import run_query
 
 def get_state_performance_summary(
@@ -38,6 +39,8 @@ def get_state_performance_summary(
     if crop_name:
         clauses.append("AND c.crop_name = :crop_name")
         params["crop_name"] = crop_name
+    else:
+        clauses.append(f"AND {NON_AGGREGATE_CROP_FILTER}")
     if season:
         clauses.append("AND a.season = :season")
         params["season"] = season
@@ -79,7 +82,10 @@ def compare_states(
     Compares two or more states over a common time horizon.
     If crop_name is specified, compares that specific crop across the states.
     """
-    crop_clause = "AND c.crop_name = :crop_name" if crop_name else "AND a.yield_unit = 'Tonnes/Hectare'"
+    crop_clause = (
+        "AND c.crop_name = :crop_name" if crop_name
+        else f"AND a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}"
+    )
     sql = f"""
         SELECT 
             s.state_name,
@@ -154,7 +160,10 @@ def compare_districts(
         params[f"dist_{i}"] = dist
 
     where_dist = " OR ".join(clauses)
-    crop_clause = "AND c.crop_name = :crop_name" if crop_name else "AND a.yield_unit = 'Tonnes/Hectare'"
+    crop_clause = (
+        "AND c.crop_name = :crop_name" if crop_name
+        else f"AND a.yield_unit = 'Tonnes/Hectare' AND {NON_AGGREGATE_CROP_FILTER}"
+    )
     if crop_name:
         params["crop_name"] = crop_name
 
@@ -190,32 +199,34 @@ def calculate_state_crop_diversity(state_name: Optional[str] = None) -> pd.DataF
     state_clause = "AND s.state_name = :state_name" if state_name else ""
     sql = f"""
         SELECT 
+            s.id as state_id,
             s.state_name,
             c.crop_name,
             SUM(a.area) as crop_area
         FROM agricultural_records a
         JOIN states s ON a.state_id = s.id
         JOIN crops c ON a.crop_id = c.id
-        WHERE a.area > 0 {state_clause}
-        GROUP BY s.state_name, c.crop_name;
+        WHERE a.area > 0 AND {NON_AGGREGATE_CROP_FILTER} {state_clause}
+        GROUP BY s.id, s.state_name, c.crop_name;
     """
     df = run_query(sql, {"state_name": state_name} if state_name else {})
 
     if df.empty:
         return pd.DataFrame(columns=[
-            "state_name", "crop_richness", "shannon_diversity_index",
+            "state_id", "state_name", "crop_richness", "shannon_diversity_index",
             "effective_crops_count", "primary_crop", "total_cultivated_area",
         ])
 
     # Compute Shannon index per state in pandas
     results = []
-    for state, group in df.groupby("state_name"):
+    for (state_id, state), group in df.groupby(["state_id", "state_name"]):
         total_st_area = group["crop_area"].sum()
         p = group["crop_area"] / total_st_area
         shannon_h = -np.sum(p * np.log(p.replace(0, np.nan).dropna()))
         primary_crop = group.loc[group["crop_area"].idxmax()]["crop_name"]
         effective_crops = round(float(np.exp(shannon_h)), 2)
         results.append({
+            "state_id": int(state_id),
             "state_name": state,
             "crop_richness": len(group),
             "shannon_diversity_index": round(float(shannon_h), 3),
@@ -233,7 +244,7 @@ def get_state_totals_by_unit(state_name: str) -> pd.DataFrame:
     Returns per-unit totals for one state, keeping field crops (Tonnes/Hectare)
     and coconut (Nuts/Hectare) strictly separate in the response.
     """
-    sql = """
+    sql = f"""
         SELECT
             a.yield_unit,
             a.production_unit,
@@ -248,6 +259,7 @@ def get_state_totals_by_unit(state_name: str) -> pd.DataFrame:
         FROM agricultural_records a
         JOIN states s ON a.state_id = s.id
         WHERE s.state_name = :state_name
+          AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY a.yield_unit, a.production_unit
         ORDER BY record_count DESC;
     """
@@ -259,7 +271,7 @@ def get_state_crop_performance(state_name: str, limit: int = 10) -> pd.DataFrame
     Top crops for one state by cumulative production, using the same aggregate
     yield definition (Sum(Production) / Sum(Area)) as the national rankings.
     """
-    sql = """
+    sql = f"""
         SELECT
             c.id as crop_id,
             c.crop_name,
@@ -274,6 +286,7 @@ def get_state_crop_performance(state_name: str, limit: int = 10) -> pd.DataFrame
         JOIN crops c ON a.crop_id = c.id
         WHERE s.state_name = :state_name
           AND a.yield_unit = 'Tonnes/Hectare'
+          AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY c.id, c.crop_name, c.crop_category, a.yield_unit
         ORDER BY total_production DESC
         LIMIT :limit;
@@ -286,7 +299,7 @@ def get_state_district_performance(state_name: str, limit: int = 10) -> pd.DataF
     District-level leaderboard within a state. Districts are identified by their
     composite ``(state_name, district_name)`` identity.
     """
-    sql = """
+    sql = f"""
         SELECT
             d.id as district_id,
             d.district_name,
@@ -300,6 +313,7 @@ def get_state_district_performance(state_name: str, limit: int = 10) -> pd.DataF
         JOIN districts d ON a.district_id = d.id
         WHERE s.state_name = :state_name
           AND a.yield_unit = 'Tonnes/Hectare'
+          AND {NON_AGGREGATE_CROP_FILTER}
         GROUP BY d.id, d.district_name
         ORDER BY total_production DESC
         LIMIT :limit;

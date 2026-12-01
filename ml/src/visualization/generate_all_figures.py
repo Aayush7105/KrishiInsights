@@ -1,7 +1,7 @@
 """
 Automated Figure Generation Pipeline for KrishiInsights.
 
-Queries Neon PostgreSQL using analytical modules and saves all
+Queries the configured PostgreSQL database using analytical modules and saves all
 publication-ready PNG figures to ml/reports/figures/.
 """
 
@@ -22,6 +22,7 @@ from ml.src.analytics.agricultural_eda import (
     get_annual_production_trends,
     get_seasonal_distribution
 )
+from ml.src.analytics.data_scope import get_partial_years
 from ml.src.analytics.crop_analysis import (
     get_top_crops_rankings
 )
@@ -60,8 +61,9 @@ def generate_all_figures():
     os.makedirs(output_dir, exist_ok=True)
 
     # 1. Agricultural Visualizations
-    print("1. Generating Agricultural Charts from Neon...")
+    print("1. Generating Agricultural Charts...")
     trends_df = get_annual_production_trends(unit_filter="Tonnes/Hectare")
+    trends_df = trends_df[~trends_df["is_partial_year"]]
     p1 = plot_production_area_trends(trends_df, f"{output_dir}/agri_trends_production_area.png")
     print(f"   Saved: {p1}")
 
@@ -109,7 +111,7 @@ def generate_all_figures():
     print(f"   Saved: {p6}")
 
     # 2. Rainfall Visualizations
-    print("2. Generating Rainfall Charts from Neon...")
+    print("2. Generating Rainfall Charts...")
     rain_trends = get_national_annual_rainfall_trends()
     p7 = plot_long_term_rainfall_trend(rain_trends, f"{output_dir}/rainfall_115yr_trend.png")
     print(f"   Saved: {p7}")
@@ -144,8 +146,9 @@ def generate_all_figures():
     # 4. Detailed Dataframe-driven charts (Yield distribution, scatter, boxplot)
     print("4. Fetching detailed observation records for distribution and scatter plots...")
     aligned_df = load_aligned_agri_rainfall_data()
+    complete_aligned_df = aligned_df[~aligned_df["year"].isin(get_partial_years())]
     p13 = plot_rainfall_yield_scatter(
-        aligned_df,
+        complete_aligned_df,
         crop_name="Rice",
         rainfall_col="monsoon_rainfall_mm",
         season_name="Kharif",

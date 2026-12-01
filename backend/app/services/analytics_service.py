@@ -76,6 +76,7 @@ from ml.src.analytics.correlation_analysis import (
     calculate_seasonal_correlations,
     calculate_state_level_rainfall_sensitivity,
 )
+from ml.src.analytics.data_scope import get_year_coverage
 from ml.src.analytics.crop_analysis import (
     get_crop_historical_profile,
     get_top_crops_rankings,
@@ -98,17 +99,19 @@ COCONUT_YIELD_UNIT = "Nuts/Hectare"
 FIELD_UNIT_LABEL = "Tonnes, Hectares and Tonnes per Hectare"
 COCONUT_UNIT_LABEL = "Number of Nuts, Hectares and Nuts per Hectare"
 
-# Documented DES coverage limitation (docs/AGRICULTURAL_ANALYSIS.md,
-# docs/EDA_REPORT.md): 2015 contains only a partial reporting sample. Trend
-# points retain 2015 for transparency, but growth summaries end at the last
-# complete reporting year so the API does not publish a misleading -98% drop.
-PARTIAL_REPORTING_YEARS = (2015,)
-PARTIAL_YEAR_NOTE = (
-    "The 2015 DES harvest year is a partial reporting sample (561 field-crop "
-    "records versus roughly 10,000-17,000 in complete years). Trend points include "
-    "2015 for transparency, but production/area/yield change percentages are "
-    "computed through the last complete year (2014), matching the Stage 4 reports."
-)
+
+
+def _partial_year_note(partial_years: List[int]) -> str:
+    if not partial_years:
+        return "Every harvest year in the dataset is a complete reporting year."
+    years = ", ".join(str(year) for year in partial_years)
+    return (
+        f"Harvest year(s) {years} are partial reporting samples (fewer than half the median "
+        "number of records per year). Trend points include them for transparency, but "
+        "year-over-year changes, indices and change percentages that would compare against "
+        "them are null, and summaries end at the last complete year."
+    )
+
 
 METHODOLOGY = Methodology(
     aggregate_yield_formula=(
@@ -123,6 +126,13 @@ METHODOLOGY = Methodology(
         "Historical DES crop statistics (1997-2015) and IMD rainfall statistics "
         "(1901-2015) already ingested in PostgreSQL. No real-time government data "
         "sync or fabricated records are used."
+    ),
+    aggregate_crop_exclusion=(
+        "DES summary rows (Total foodgrain, Pulses total, Oilseeds total) repeat the "
+        "production of the crops they sum and are reported for only a few states, so "
+        "they are excluded from every cross-crop total, trend, ranking, diversity index "
+        "and correlation. They remain available as individual records and when the "
+        "crop is selected directly."
     ),
 )
 
@@ -257,7 +267,7 @@ def _annual_points(df: pd.DataFrame) -> List[AnnualTrendPoint]:
             production_index_base=safe_float(row.get("production_index_1997"), 2),
             area_index_base=safe_float(row.get("area_index_1997"), 2),
             yield_index_base=safe_float(row.get("yield_index_1997"), 2),
-            is_partial_year=year in PARTIAL_REPORTING_YEARS,
+            is_partial_year=bool(row.get("is_partial_year")),
         ))
     return points
 
@@ -304,13 +314,12 @@ def get_overview(db: Session) -> OverviewResponse:
     with analytics_session(db):
         stats = calculate_overall_summary_statistics()
         seasons_df = get_seasonal_distribution()
+        year_coverage = get_year_coverage()
 
     meta = stats["metadata"]
-    years = [
-        int(year) for year in db.execute(
-            select(AgriculturalRecord.year).distinct().order_by(AgriculturalRecord.year)
-        ).scalars().all()
-    ]
+    aggregate_crop_records = db.execute(
+        select(func.count()).select_from(AgriculturalRecord).join(Crop).where(Crop.is_aggregate)
+    ).scalar_one()
 
     field_stats = stats["field_crops"]
     coconut_stats = stats["coconut"]
@@ -325,7 +334,9 @@ def get_overview(db: Session) -> OverviewResponse:
         district_count=int(to_native(meta.get("num_districts")) or 0),
         crop_count=int(to_native(meta.get("num_crops")) or 0),
         season_count=int(to_native(meta.get("num_seasons")) or 0),
-        available_years=years,
+        available_years=year_coverage.years,
+        partial_years=year_coverage.partial_years,
+        aggregate_crop_records=int(aggregate_crop_records),
     )
 
     return OverviewResponse(
@@ -351,6 +362,7 @@ def get_annual_trends(
     year_range = _resolve_year_range(db, start_year, end_year)
 
     with analytics_session(db):
+        partial_years = get_year_coverage().partial_years
         df = get_annual_production_trends(
             unit_filter=FIELD_YIELD_UNIT,
             crop_name=crop.crop_name if crop else None,
@@ -413,7 +425,7 @@ def get_annual_trends(
             "Indices are relative to the first year in the returned series "
             "(1997 when unfiltered)."
         ),
-        partial_year_note=PARTIAL_YEAR_NOTE,
+        partial_year_note=_partial_year_note(partial_years),
         summary=AnnualTrendSummary(**summary),
         points=points,
     )
@@ -526,12 +538,13 @@ def get_crop_performance(db: Session, crop_id: int, top_limit: int = 5) -> CropP
             area=safe_float(row.get("area"), 2),
             aggregate_yield=safe_float(row.get("aggregate_yield"), 4),
             record_count=int(to_native(row.get("record_count")) or 0),
-            is_partial_year=int(to_native(row["year"])) in PARTIAL_REPORTING_YEARS,
+            is_partial_year=int(to_native(row["year"])) in profile["partial_years"],
         )
         for row in profile["annual_trend"].to_dict(orient="records")
     ]
     top_states = [
         CropStateShare(
+            state_id=int(to_native(row["state_id"])),
             state_name=str(to_native(row["state_name"])),
             total_production=safe_float(row.get("total_production"), 2),
             total_area=safe_float(row.get("total_area"), 2),
@@ -542,7 +555,9 @@ def get_crop_performance(db: Session, crop_id: int, top_limit: int = 5) -> CropP
     ]
     top_districts = [
         CropDistrictShare(
+            state_id=int(to_native(row["state_id"])),
             state_name=str(to_native(row["state_name"])),
+            district_id=int(to_native(row["district_id"])),
             district_name=str(to_native(row["district_name"])),
             total_production=safe_float(row.get("total_production"), 2),
             total_area=safe_float(row.get("total_area"), 2),
@@ -566,7 +581,7 @@ def get_crop_performance(db: Session, crop_id: int, top_limit: int = 5) -> CropP
         crop_name=crop.crop_name,
         production_unit=profile.get("production_unit"),
         yield_unit=profile.get("yield_unit"),
-        partial_years=[year for year in PARTIAL_REPORTING_YEARS if any(p.year == year for p in annual_trend)],
+        partial_years=[point.year for point in annual_trend if point.is_partial_year],
         summary=CropProfileSummary(
             max_production_year=profile.get("max_production_year"),
             max_production=safe_float(profile.get("max_production"), 2),
@@ -807,6 +822,8 @@ def get_districts(
         conditions.append(AgriculturalRecord.state_id == state.id)
     if crop is not None:
         conditions.append(AgriculturalRecord.crop_id == crop.id)
+    else:
+        conditions.append(AgriculturalRecord.crop_id.not_in(select(Crop.id).where(Crop.is_aggregate)))
     if season:
         conditions.append(AgriculturalRecord.season == season)
     if year_range:
@@ -838,7 +855,7 @@ def get_districts(
         "crop_count": crop_count,
         "record_count": record_count,
     }[sort_by]
-    ordering = sort_expression.asc() if sort_order == "asc" else sort_expression.desc()
+    ordering = (sort_expression.asc() if sort_order == "asc" else sort_expression.desc()).nulls_last()
 
     stmt = (
         select(
@@ -911,6 +928,7 @@ def get_diversity(db: Session) -> DiversityResponse:
     items = [
         DiversityItem(
             rank=index,
+            state_id=int(to_native(row["state_id"])),
             state_name=str(to_native(row["state_name"])),
             crop_richness=int(to_native(row.get("crop_richness")) or 0),
             shannon_diversity_index=float(to_native(row.get("shannon_diversity_index")) or 0.0),
@@ -925,7 +943,8 @@ def get_diversity(db: Session) -> DiversityResponse:
         methodology=(
             "Shannon diversity H' = -sum(p_i * ln(p_i)), where p_i is the share of "
             "cultivated area allocated to crop i. Effective crop count = exp(H'). "
-            "Computed from area shares across the full historical record."
+            "Computed from area shares across the full historical record, excluding DES "
+            "summary rows such as Total foodgrain."
         ),
         items=items,
     )
@@ -1088,11 +1107,12 @@ CORRELATION_CAVEATS = [
     "Irrigation, fertiliser use, seed choice, soil conditions, and farm management are not observed in this dataset.",
     "Rainfall is mapped from IMD meteorological subdivisions to states; district-level rainfall is unavailable.",
     "Pooled cross-state correlations can be confounded by spatial differences (Simpson's paradox); within-state temporal correlations are generally more interpretable.",
-    "These are historical statistical associations for 1997-2015, not forecasts or causal estimates.",
+    "These are historical statistical associations, not forecasts or causal estimates.",
 ]
 
 CORRELATION_LIMITATIONS = [
-    "The existing Stage 4 correlation implementation aligns rainfall and agricultural records only for the overlapping 1997-2015 window.",
+    "Rainfall and agricultural records are aligned only for complete harvest years in the overlap of both datasets; partial reporting years are excluded.",
+    "Seasonal correlations pool all individual crops and exclude DES summary rows such as Total foodgrain.",
     "Region filters are supported at state level only for state-sensitivity analysis; the KrishInsights rainfall dataset has no district-level observations.",
     "Crop-specific correlations use the crop's established seasonal rainfall alignment (monsoon, rabi, or annual).",
 ]
@@ -1115,6 +1135,7 @@ def get_rainfall_correlations(
     state_items: Optional[List[StateSensitivityItem]] = None
 
     with analytics_session(db):
+        year_coverage = get_year_coverage()
         if scope in ("seasonal", "all"):
             seasonal_df = calculate_seasonal_correlations()
             if season:
@@ -1175,6 +1196,7 @@ def get_rainfall_correlations(
             state_df = calculate_state_level_rainfall_sensitivity(target_crop=target_crop)
             state_items = [
                 StateSensitivityItem(
+                    state_id=int(to_native(row["state_id"])),
                     state_name=str(to_native(row["state_name"])),
                     crop=str(to_native(row.get("crop")) or target_crop),
                     years_analyzed=int(to_native(row.get("years_analyzed")) or 0),
@@ -1187,9 +1209,20 @@ def get_rainfall_correlations(
                 for row in state_df.to_dict(orient="records")
             ]
 
+    rain_min, rain_max = _rainfall_year_bounds(db)
+    complete_years = [
+        year for year in year_coverage.complete_years
+        if rain_min is not None and rain_min <= year <= rain_max
+    ]
+    analysis_window = (
+        f"{complete_years[0]}-{complete_years[-1]} (complete harvest years in the overlap of the "
+        "crop-production and rainfall datasets)"
+        if complete_years else "no complete harvest years"
+    )
     return RainfallCorrelationsResponse(
         scope=scope,
-        analysis_window="1997-2015 (overlap of crop-production and rainfall datasets)",
+        analysis_window=analysis_window,
+        excluded_partial_years=year_coverage.partial_years,
         seasonal=seasonal_items,
         crop=crop_items,
         state=state_items,
