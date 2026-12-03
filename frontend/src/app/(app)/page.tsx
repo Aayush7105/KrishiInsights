@@ -12,7 +12,11 @@ import { getEnum } from "@/lib/search-params";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
-export default async function DashboardPage({ searchParams }: PageProps<"/">) {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const sp = await searchParams;
   const metric = getEnum(sp, "metric", MEASURES) ?? DEFAULT_MEASURE;
 
