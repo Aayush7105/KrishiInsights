@@ -9,7 +9,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { formatPercent, formatYield } from "@/lib/format";
+import { formatNumber, formatPercent, formatYield } from "@/lib/format";
 import { TooltipRow } from "@/components/shared/tooltip-row";
 
 type SeasonDatum = {
@@ -41,17 +41,17 @@ function SeasonTick({ x = 0, y = 0, payload }: { x?: number | string; y?: number
 export function SeasonChart({ data }: { data: SeasonDatum[] }) {
   return (
     <ChartContainer config={config} className="aspect-auto h-64 w-full">
-      <BarChart data={data} margin={{ left: 0, right: 4, top: 8 }} barGap={2} accessibilityLayer>
-        <CartesianGrid vertical={false} />
+      <BarChart data={data} margin={{ left: 0, right: 4, top: 8 }} barGap={3} accessibilityLayer>
+        <CartesianGrid vertical={false} strokeDasharray="3 3" />
         <XAxis dataKey="season" tickLine={false} axisLine={false} interval={0} height={36} tick={<SeasonTick />} />
         <YAxis tickLine={false} axisLine={false} width={40} tickFormatter={(value: number) => `${value}%`} />
         <ChartTooltip
-          cursor={false}
+          cursor={{ fill: "var(--muted)", opacity: 0.35 }}
           content={
             <ChartTooltipContent
               labelFormatter={(_, payload) => {
                 const datum = payload?.[0]?.payload as SeasonDatum | undefined;
-                return datum ? `${datum.season} · ${formatYield(datum.yield)}` : null;
+                return datum ? `${datum.season} · ${formatNumber(datum.crops)} crops · ${formatYield(datum.yield)}` : null;
               }}
               formatter={(value, name, item) => (
                 <TooltipRow
@@ -64,8 +64,8 @@ export function SeasonChart({ data }: { data: SeasonDatum[] }) {
           }
         />
         <ChartLegend content={<ChartLegendContent />} itemSorter={null} />
-        <Bar dataKey="productionShare" fill="var(--color-productionShare)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-        <Bar dataKey="areaShare" fill="var(--color-areaShare)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+        <Bar dataKey="productionShare" fill="var(--color-productionShare)" radius={[5, 5, 0, 0]} isAnimationActive={false} />
+        <Bar dataKey="areaShare" fill="var(--color-areaShare)" radius={[5, 5, 0, 0]} isAnimationActive={false} />
       </BarChart>
     </ChartContainer>
   );
